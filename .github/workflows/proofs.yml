@@ -37,3 +37,16 @@ jobs:
 
       - name: Build the native library
         run: native/build.sh
+
+      # Linking a shared library leaves symbols to the loader, so load it and call into Lean.
+      - name: Load the native library
+        run: |
+          python3 -c '
+          import ctypes
+          lib = ctypes.CDLL("native/build/libzektor_verified.so")
+          assert lib.zv_init() == 1
+          lib.zv_thread_init()
+          lib.zv_storage_pool_gb.restype = ctypes.c_uint64
+          assert lib.zv_storage_pool_gb(ctypes.c_uint64(25601)) == 40
+          print("loaded")
+          '

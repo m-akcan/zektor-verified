@@ -52,13 +52,14 @@ was asked for, and what was confirmed and is billed.
 | `pool_backs_sold` | So does any sequence of them. |
 
 `ZektorVerified/IpAcl.lean`: the IP rule document the backend publishes for the edge proxies, and
-the decision the proxies make from it on each connection. A range is matched by `Cidr.contains`.
+the decision the proxies make from it on each connection, with each range matched as
+`Cidr.contains` matches it.
 
 | Theorem | Says |
 |---|---|
 | `lookup_map` | Looking a role up in the published list finds its ranges exactly when it is listed. |
 | `mem_roleKeys` | A role is listed exactly when it has rules. |
-| `allowed_iff` | A connection as a role is allowed exactly when the rules for the whole database are none or one contains its address, and the rules for that role are none or one contains it. |
+| `allowed_iff` | Given the published document, with ranges matched as `Cidr.contains` matches them, a connection as a role is allowed exactly when the rules for the whole database are none or one contains its address, and the rules for that role are none or one contains it. |
 | `no_rules_allow_all` | With no rules, every connection is allowed. |
 
 `ZektorVerified/Export.lean` exports these definitions to C. The `_spec` theorems state that each

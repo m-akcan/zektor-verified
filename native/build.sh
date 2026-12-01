@@ -31,6 +31,7 @@ case "$(uname)" in
     # on Linux the library loads Lean's own shared runtime, copied beside it.
     cc -shared -o "$out" "$obj"/*.o -L"$prefix/lib/lean" -lleanshared -Wl,-rpath,'$ORIGIN' -Wl,--gc-sections
     cp "$prefix"/lib/lean/libleanshared*.so native/build/
+    if ldd "$out" | grep "not found"; then exit 1; fi
     ;;
 esac
 echo "$out"

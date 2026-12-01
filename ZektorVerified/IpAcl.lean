@@ -6,13 +6,13 @@ import ZektorVerified.Cidr
 A database's IP rules reach the edge proxies as one document, stored at `acl:{instanceId}`: the
 backend's `IpRestrictionService` publishes it, and the proxies evaluate it on every connection.
 This module defines the document the backend publishes from the rules, and the decision the
-proxies make from that document (`allowConnection` and `evaluateACL`), and proves what that
-decision is in terms of the rules.
+proxies make from that document (`allowConnection` and `evaluateACL`) with each range matched as
+`Cidr.contains` matches it, and proves what that decision is in terms of the rules.
 
 A rule applies to the whole database or to one role. A role is keyed by the local part of its
-username (`app` in `app.zk42`), which is what the proxy reads from a connection. A range is
-matched by `Cidr.contains`, which the differential tests check against the backend's
-`CidrRange.Contains`; a range never contains an address of the other family.
+username (`app` in `app.zk42`), which is what the proxy reads from a connection. `Cidr.contains`
+is checked against the backend's `CidrRange.Contains` by the differential tests; here a range
+never contains an address of the other family.
 
 Definitions are generic in how a range is represented (`α`) and how a role is keyed (`κ`), so
 the export can publish rule numbers to compare documents with the backend's.
@@ -117,9 +117,10 @@ theorem mem_roleKeys (k : κ) (rules : List (Rule κ α)) : k ∈ roleKeys rules
     | role k' => simp_all
     | _ => simp_all
 
-/-- What the proxies decide is what the rules say: a connection as `role` from `x` is allowed
-exactly when the rules for the whole database are none or one of them contains `x`, and the
-rules for that role are none or one of them contains `x`. -/
+/-- Given the published document, with ranges matched as `Cidr.contains` matches them, the decision
+is what the rules say: a connection as `role` from `x` is allowed exactly when the rules for the
+whole database are none or one of them contains `x`, and the rules for that role are none or one
+of them contains `x`. -/
 theorem allowed_iff (rules : List (Rule κ Range)) (role : κ) (x : Addr) :
     allowed (publish rules) role x = true ↔
       (wholeRanges rules = [] ∨ ∃ r ∈ wholeRanges rules, r.contains x) ∧
