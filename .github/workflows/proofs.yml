@@ -1,0 +1,39 @@
+name: Proofs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lake-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Install elan
+        shell: bash
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      # lake build only warns about a `sorry`, so the log is checked for one.
+      - name: Check every proof
+        shell: bash
+        run: |
+          lake build 2>&1 | tee build.log
+          if grep -n "declaration uses 'sorry'" build.log; then exit 1; fi
+
+      - name: Build the native library
+        run: native/build.sh

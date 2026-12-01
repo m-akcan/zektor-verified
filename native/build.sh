@@ -12,7 +12,7 @@ rm -rf native/build && mkdir -p "$obj"
 
 # LEAN_EXPORTING makes the @[export] functions visible outside the library.
 for c in native/shim.c "$ir/ZektorVerified.c" "$ir/ZektorVerified/Cidr.c" "$ir/ZektorVerified/Billing.c" \
-         "$ir/ZektorVerified/Export.c"; do
+         "$ir/ZektorVerified/Storage.c" "$ir/ZektorVerified/IpAcl.c" "$ir/ZektorVerified/Export.c"; do
   leanc -c -fPIC -O3 -DLEAN_EXPORTING -o "$obj/$(basename "$c" .c).o" "$c"
 done
 
