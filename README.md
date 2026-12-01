@@ -15,6 +15,21 @@ IPv4, 128 for IPv6).
 | `contains_iff_same_network` | Two addresses are in the same range exactly when they normalise alike. |
 | `contains_of_wider` | An address a `/24` rule allows is also allowed by the `/16` around it. |
 
+`ZektorVerified/Billing.lean`: the arithmetic of an invoice, in whole cents, as the backend's
+`BillingArithmetic` computes it in `decimal` euros (rounding half to even where it does, half up
+where it does, and flooring where it does).
+
+| Theorem | Says |
+|---|---|
+| `proration` | A stretch of `h ≤ H` hours costs between nothing and the whole month, and more hours never cost less. |
+| `apportioning` | Splitting a rounded total across lines: they add up to it exactly, one line per share, each within one cent of its exact share, however ties between equal remainders are broken. |
+| `allocate_not_within_half_a_cent` | One cent is the bound: two cents over three equal lines leave one line 2/3 of a cent short. |
+| `draft_sum` | An invoice's lines add up exactly to its total. |
+| `groupGross_close`, `groupGross_half_a_cent` | Rounding a group once is off by at most half a cent, and half a cent happens. |
+| `credit_step` | Credit applied is the smaller of credit and total; charged plus applied is the total; the credit left is the credit less what was applied, never negative. |
+| `applyVat_adds_up` | At 19 % and 0 %, gross is net plus VAT for any net of whole cents (not at every rate, and not for fractions of a cent: both shown). |
+| `vatFromGross_close`, `vatFromGross_inverts_applyVat` | The VAT taken back out of a gross is within half a cent of what it contains, and is exactly the VAT `ApplyVat` added. |
+
 `ZektorVerified/Export.lean` exports these definitions to C. The `_spec` theorems state that each
 export computes the proven definition.
 
@@ -28,16 +43,23 @@ Two ways, both in this repo:
    that runs is the code that was proven.
 2. **Differential tests.** `dotnet/Zektor.Verified.Tests` runs the backend's own `CidrRange`
    against the proven functions on random addresses and prefixes (FsCheck, 20,000 cases per
-   property, IPv4 and IPv6). Any disagreement fails the build, so the backend can stay plain C#.
+   property, IPv4 and IPv6), and its `BillingArithmetic` on random prices, stretches, shares,
+   credit and VAT rates (20,000 cases per function). Any disagreement fails the build, so the
+   backend can stay plain C#.
 
-Only numbers cross the boundary. The IPv6 functions allocate Lean numbers, so each calling thread
-is registered with the Lean runtime once; the wrapper does that.
+   The backend's `decimal` keeps 28 or 29 significant digits, so of several lines with exactly
+   equal remainders it can give the leftover cent to a different one than line order would
+   (`EqualRemainders_EitherLineMayGetTheCent`). `apportioning` holds along every order, and the
+   tests allow either line there and nowhere else.
+
+Only numbers cross the boundary. The IPv6 and billing functions allocate Lean numbers, so each
+calling thread is registered with the Lean runtime once; the wrappers do that.
 
 ## Run
 
 Needs [elan](https://github.com/leanprover/elan) (Lean `v4.34.1`, pinned in `lean-toolchain`) and
 the .NET 9 SDK. The tests expect the backend checked out beside this repo, or
-`-p:ZektorBackend=/path/to/RedisBaaS.csproj`.
+`-p:ZektorBackend=/path/to/RedisBaaS.csproj`; the billing tests need its `BillingArithmetic` class.
 
 ```sh
 lake build                     # checks every proof
@@ -51,6 +73,7 @@ the charts stay out of the checkout):
 ```sh
 cp -R . /tmp/zv && cd /tmp/zv
 ~/.claude/skills/statechart/scripts/statechart ZektorVerified/Cidr.lean contains_of_wider --out /tmp/zv-charts
+~/.claude/skills/statechart/scripts/statechart ZektorVerified/Billing.lean apportioning --out /tmp/zv-apportioning
 ```
 
 Exit 0 means a closed proof on Lean's standard axioms only.

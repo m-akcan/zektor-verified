@@ -1,9 +1,10 @@
 import ZektorVerified.Cidr
+import ZektorVerified.Billing
 
 /-!
 # Functions for callers outside Lean
 
-C entry points over the proven definitions in `ZektorVerified.Cidr`. Only scalars cross the
+C entry points over the proven definitions in `ZektorVerified.Cidr` and `ZektorVerified.Billing`. Only scalars cross the
 boundary, so a caller needs no Lean objects and nothing is allocated. Each export is the proven
 definition itself, which the `_spec` theorems state.
 -/
@@ -40,5 +41,103 @@ theorem normalizeV4_spec (a : UInt32) (p : UInt8) :
 theorem containsV4_spec (net : UInt32) (p : UInt8) (x : UInt32) :
     containsV4 net p x = 1 ↔ contains net.toBitVec p.toNat x.toBitVec = true := by
   unfold containsV4; split <;> simp_all
+
+/-! ## Billing
+
+Amounts in cents, VAT rates in hundredths of a percent, a net for `ApplyVat` in millionths of a
+euro. Results wrap above 2⁶⁴ cents. A list of shares crosses as a count and up to four values. -/
+
+open ZektorVerified.Billing
+
+/-- The first `n` (at most four) of `x0 … x3`. -/
+def shares (n x0 x1 x2 x3 : UInt64) : List Nat := ([x0, x1, x2, x3].take n.toNat).map UInt64.toNat
+
+/-- The exact nets of the first `n` (at most four) stretches of a group, `pᵢ` cents a month for
+`hᵢ` hours with `c` copies, as numerators over the period's hours. -/
+def stretches (c n p0 h0 p1 h1 p2 h2 p3 h3 : UInt64) : List Nat :=
+  ([(p0, h0), (p1, h1), (p2, h2), (p3, h3)].take n.toNat).map (fun (p, h) => p.toNat * c.toNat * h.toNat)
+
+@[export zv_bill_stretch_gross]
+def billStretchGross (p c h H r : UInt64) : UInt64 :=
+  (stretchGross p.toNat c.toNat h.toNat H.toNat r.toNat).toUInt64
+
+/-- `AppendLines` for a group of stretches: its gross. -/
+@[export zv_bill_group_gross]
+def billGroupGross (r H c n p0 h0 p1 h1 p2 h2 p3 h3 : UInt64) : UInt64 :=
+  (appendLines r.toNat H.toNat (stretches c n p0 h0 p1 h1 p2 h2 p3 h3) false).2.toUInt64
+
+/-- `AppendLines` for a group of stretches: its line `i`. -/
+@[export zv_bill_group_line]
+def billGroupLine (r H c n p0 h0 p1 h1 p2 h2 p3 h3 i : UInt64) : UInt64 :=
+  ((appendLines r.toNat H.toNat (stretches c n p0 h0 p1 h1 p2 h2 p3 h3) false).1[i.toNat]?.getD 0).toUInt64
+
+@[export zv_bill_allocate]
+def billAllocate (total n x0 x1 x2 x3 i : UInt64) : UInt64 :=
+  ((allocate total.toNat (shares n x0 x1 x2 x3))[i.toNat]?.getD 0).toUInt64
+
+/-- Line `i`'s share of `total`, floored, for checking a line where `tied` allows either. -/
+@[export zv_bill_allocate_floor]
+def billAllocateFloor (total n x0 x1 x2 x3 i : UInt64) : UInt64 :=
+  ((floors total.toNat (shares n x0 x1 x2 x3))[i.toNat]?.getD 0).toUInt64
+
+@[export zv_bill_allocate_tied]
+def billAllocateTied (total n x0 x1 x2 x3 i : UInt64) : UInt8 :=
+  if tiedAtCut total.toNat (shares n x0 x1 x2 x3) i.toNat then 1 else 0
+
+@[export zv_bill_group_floor]
+def billGroupFloor (r H c n p0 h0 p1 h1 p2 h2 p3 h3 i : UInt64) : UInt64 :=
+  let xs := stretches c n p0 h0 p1 h1 p2 h2 p3 h3
+  ((floors (groupGross r.toNat H.toNat xs) xs)[i.toNat]?.getD 0).toUInt64
+
+@[export zv_bill_group_tied]
+def billGroupTied (r H c n p0 h0 p1 h1 p2 h2 p3 h3 i : UInt64) : UInt8 :=
+  let xs := stretches c n p0 h0 p1 h1 p2 h2 p3 h3
+  if tiedAtCut (groupGross r.toNat H.toNat xs) xs i.toNat then 1 else 0
+
+@[export zv_bill_credit_applied]
+def billCreditApplied (credit : Int64) (total : UInt64) : UInt64 :=
+  (applyCredit credit.toInt total.toNat).1.toUInt64
+
+@[export zv_bill_credit_charged]
+def billCreditCharged (credit : Int64) (total : UInt64) : UInt64 :=
+  (applyCredit credit.toInt total.toNat).2.1.toUInt64
+
+@[export zv_bill_credit_remaining]
+def billCreditRemaining (credit : Int64) (total : UInt64) : Int64 :=
+  Int64.ofInt (applyCredit credit.toInt total.toNat).2.2
+
+@[export zv_bill_vat_gross]
+def billVatGross (n r : UInt64) : UInt64 := (applyVat n.toNat r.toNat).1.toUInt64
+
+@[export zv_bill_vat_amount]
+def billVatAmount (n r : UInt64) : UInt64 := (applyVat n.toNat r.toNat).2.toUInt64
+
+@[export zv_bill_vat_from_gross]
+def billVatFromGross (g r : UInt64) : UInt64 := (vatFromGross g.toNat r.toNat).toUInt64
+
+theorem billStretchGross_spec (p c h H r : UInt64) :
+    billStretchGross p c h H r = (stretchGross p.toNat c.toNat h.toNat H.toNat r.toNat).toUInt64 := rfl
+
+theorem billGroup_spec (r H c n p0 h0 p1 h1 p2 h2 p3 h3 i : UInt64) :
+    billGroupGross r H c n p0 h0 p1 h1 p2 h2 p3 h3 =
+      (appendLines r.toNat H.toNat (stretches c n p0 h0 p1 h1 p2 h2 p3 h3) false).2.toUInt64 ∧
+    billGroupLine r H c n p0 h0 p1 h1 p2 h2 p3 h3 i =
+      ((appendLines r.toNat H.toNat (stretches c n p0 h0 p1 h1 p2 h2 p3 h3) false).1[i.toNat]?.getD 0).toUInt64 :=
+  ⟨rfl, rfl⟩
+
+theorem billAllocate_spec (total n x0 x1 x2 x3 i : UInt64) :
+    billAllocate total n x0 x1 x2 x3 i =
+      ((allocate total.toNat (shares n x0 x1 x2 x3))[i.toNat]?.getD 0).toUInt64 := rfl
+
+theorem billCredit_spec (credit : Int64) (total : UInt64) :
+    billCreditApplied credit total = (applyCredit credit.toInt total.toNat).1.toUInt64 ∧
+    billCreditCharged credit total = (applyCredit credit.toInt total.toNat).2.1.toUInt64 ∧
+    billCreditRemaining credit total = Int64.ofInt (applyCredit credit.toInt total.toNat).2.2 :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem billVat_spec (n r g : UInt64) :
+    billVatGross n r = (applyVat n.toNat r.toNat).1.toUInt64 ∧
+    billVatAmount n r = (applyVat n.toNat r.toNat).2.toUInt64 ∧
+    billVatFromGross g r = (vatFromGross g.toNat r.toNat).toUInt64 := ⟨rfl, rfl, rfl⟩
 
 end ZektorVerified.Export
