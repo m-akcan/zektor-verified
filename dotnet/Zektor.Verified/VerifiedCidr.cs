@@ -11,22 +11,9 @@ namespace Zektor.Verified;
 /// </summary>
 public static partial class VerifiedCidr
 {
-    private const string Library = "zektor_verified";
+    private const string Library = Native.Library;
 
-    [ThreadStatic] private static bool _threadReady;
-
-    static VerifiedCidr()
-    {
-        NativeLibrary.SetDllImportResolver(typeof(VerifiedCidr).Assembly, (name, assembly, path) =>
-            name == Library && NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, NativeFileName), out var handle)
-                ? handle
-                : IntPtr.Zero);
-        if (zv_init() != 1)
-            throw new InvalidOperationException("The Lean runtime in libzektor_verified didn't start.");
-    }
-
-    private static string NativeFileName =>
-        OperatingSystem.IsMacOS() ? "libzektor_verified.dylib" : "libzektor_verified.so";
+    static VerifiedCidr() => Native.Load();
 
     /// <summary>The network address of <paramref name="address"/>/<paramref name="prefix"/>.</summary>
     public static IPAddress Normalize(IPAddress address, int prefix)
@@ -66,12 +53,7 @@ public static partial class VerifiedCidr
     }
 
     // The IPv6 functions allocate Lean numbers, which needs the calling thread registered.
-    private static void EnsureThread()
-    {
-        if (_threadReady) return;
-        zv_thread_init();
-        _threadReady = true;
-    }
+    private static void EnsureThread() => Native.EnsureThread();
 
     private static uint ToV4(IPAddress a)
     {
@@ -99,8 +81,6 @@ public static partial class VerifiedCidr
         return new IPAddress(b);
     }
 
-    [LibraryImport(Library)] private static partial byte zv_init();
-    [LibraryImport(Library)] private static partial void zv_thread_init();
     [LibraryImport(Library)] private static partial uint zv_normalize_v4(uint addr, byte prefix);
     [LibraryImport(Library)] private static partial byte zv_contains_v4(uint net, byte prefix, uint addr);
     [LibraryImport(Library)] private static partial ulong zv_normalize_v6_hi(ulong hi, ulong lo, byte prefix);
