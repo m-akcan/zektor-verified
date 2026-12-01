@@ -44,6 +44,7 @@ jobs:
           python3 -c '
           import ctypes
           lib = ctypes.CDLL("native/build/libzektor_verified.so")
+          lib.zv_init.restype = ctypes.c_uint8
           assert lib.zv_init() == 1
           lib.zv_thread_init()
           lib.zv_storage_pool_gb.restype = ctypes.c_uint64
