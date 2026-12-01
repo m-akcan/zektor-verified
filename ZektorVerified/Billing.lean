@@ -7,11 +7,13 @@ compute it, in whole numbers.
 Units: money in cents; a VAT rate in hundredths of a percent (`1900` is 19.00 %). An exact net
 amount is a fraction, written as its numerator over a denominator the definition names.
 
-The backend uses C# `decimal`, which rounds every division to 28 significant digits. These
+The backend uses C# `decimal`, which rounds every division to 28 or 29 significant digits. These
 definitions compute the exact fraction and round it once, where the backend rounds to cents.
-The two agree whenever the exact amount is not within about 10⁻²⁶ of a half cent without being
-on it, which whole-number inputs of the sizes billed cannot reach; the differential tests check
-it on random inputs.
+Amounts agree whenever the exact value is not within about 10⁻²⁶ of a cent boundary without being
+on it, which whole-number inputs of the sizes billed cannot reach. One thing differs: when lines
+lose exactly equal remainders to flooring, `decimal` can order them by the digits it kept rather
+than by line, so a different one of them gets the leftover cent. `apportioning` holds along every
+order. The differential tests check both on random inputs.
 
 Rounding modes, as the backend uses them:
 * `Math.Round(x, 2)`: to the nearest cent, halves to the even cent (`roundHalfEven`).
@@ -524,9 +526,7 @@ theorem credit_step (credit : Int) (total : Nat) :
 
 Two computations. `ApplyVat(net, rate)` adds VAT to a group's exact net; only its gross is used.
 `VatFromGross(gross, rate)` takes the VAT back out of a line's gross for Mollie, which refuses a
-line whose VAT is a cent or more off. The invoice PDF shows, per rate, `B − B / (1 + rate)` to the
-cent for the gross `B` of all its lines at that rate: the same rounding as `VatFromGross`, of the
-total rather than of each line. -/
+line whose VAT is a cent or more off. -/
 
 /-- `ApplyVat(net, rate)` on a net of `n` millionths of a euro: (gross, VAT) in cents. -/
 def applyVat (n r : Nat) : Nat × Nat :=
