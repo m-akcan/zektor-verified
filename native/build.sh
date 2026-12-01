@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds native/build/libzektor_verified.{dylib,so}: the proven functions and the parts of the Lean
-# runtime they use, statically linked, so a caller needs nothing else from Lean installed.
+# runtime they use, statically linked on macOS, so a caller needs nothing else from Lean installed.
+# On Linux it loads Lean's libleanshared.so, which is copied beside it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 lake build
@@ -26,7 +27,10 @@ case "$(uname)" in
     ;;
   *)
     out=native/build/libzektor_verified.so
-    cc -shared -o "$out" "$obj"/*.o "${runtime[@]}" -lstdc++ -lpthread -ldl -lm -Wl,--gc-sections
+    # Lean's static runtime uses local-exec thread-locals, which no shared library may contain, so
+    # on Linux the library loads Lean's own shared runtime, copied beside it.
+    cc -shared -o "$out" "$obj"/*.o -L"$prefix/lib/lean" -lleanshared -Wl,-rpath,'$ORIGIN' -Wl,--gc-sections
+    cp "$prefix"/lib/lean/libleanshared*.so native/build/
     ;;
 esac
 echo "$out"

@@ -69,9 +69,11 @@ export computes the proven definition.
 Two ways, both in this repo:
 
 1. **Native library.** `native/build.sh` compiles the Lean code to C and links it, with the parts
-   of the Lean runtime it uses, into one library (`libzektor_verified.dylib` / `.so`, about 11 MB,
-   needing nothing else from Lean). `dotnet/Zektor.Verified` calls it through P/Invoke: the code
-   that runs is the code that was proven.
+   of the Lean runtime it uses, into one library (`libzektor_verified.dylib`, about 11 MB, needing
+   nothing else from Lean). On Linux, where Lean's static runtime can't go into a shared library,
+   `libzektor_verified.so` loads Lean's `libleanshared.so`, which the script copies beside it.
+   `dotnet/Zektor.Verified` calls it through P/Invoke: the code that runs is the code that was
+   proven.
 2. **Differential tests.** `dotnet/Zektor.Verified.Tests` runs the backend's own `CidrRange`
    against the proven functions on random addresses and prefixes (FsCheck, 20,000 cases per
    property, IPv4 and IPv6), and its `BillingArithmetic` on random prices, stretches, shares,
