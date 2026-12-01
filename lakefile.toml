@@ -1,0 +1,6 @@
+name = "zektor-verified"
+version = "0.1.0"
+defaultTargets = ["ZektorVerified"]
+
+[[lean_lib]]
+name = "ZektorVerified"
