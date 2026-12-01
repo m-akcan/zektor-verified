@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds native/build/libzektor_verified.{dylib,so}: the proven functions and the parts of the Lean
-# runtime they use, statically linked, so a caller needs nothing else from Lean installed.
+# runtime they use, statically linked on macOS, so a caller needs nothing else from Lean installed.
+# On Linux it loads Lean's libleanshared.so, which is copied beside it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 lake build
@@ -12,7 +13,7 @@ rm -rf native/build && mkdir -p "$obj"
 
 # LEAN_EXPORTING makes the @[export] functions visible outside the library.
 for c in native/shim.c "$ir/ZektorVerified.c" "$ir/ZektorVerified/Cidr.c" "$ir/ZektorVerified/Billing.c" \
-         "$ir/ZektorVerified/Export.c"; do
+         "$ir/ZektorVerified/Storage.c" "$ir/ZektorVerified/IpAcl.c" "$ir/ZektorVerified/Export.c"; do
   leanc -c -fPIC -O3 -DLEAN_EXPORTING -o "$obj/$(basename "$c" .c).o" "$c"
 done
 
@@ -26,7 +27,11 @@ case "$(uname)" in
     ;;
   *)
     out=native/build/libzektor_verified.so
-    cc -shared -o "$out" "$obj"/*.o "${runtime[@]}" -lstdc++ -lpthread -ldl -lm -Wl,--gc-sections
+    # Lean's static runtime uses local-exec thread-locals, which no shared library may contain, so
+    # on Linux the library loads Lean's own shared runtime, copied beside it.
+    cc -shared -o "$out" "$obj"/*.o -L"$prefix/lib/lean" -lleanshared -Wl,-rpath,'$ORIGIN' -Wl,--gc-sections
+    cp "$prefix"/lib/lean/libleanshared*.so native/build/
+    if ldd "$out" | grep "not found"; then exit 1; fi
     ;;
 esac
 echo "$out"

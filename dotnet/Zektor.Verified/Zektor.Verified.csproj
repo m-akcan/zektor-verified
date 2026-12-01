@@ -9,5 +9,7 @@
   <ItemGroup>
     <!-- Built by native/build.sh. -->
     <None Include="../../native/build/libzektor_verified.*" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <!-- Linux only: Lean's shared runtime, which libzektor_verified.so loads from beside it. -->
+    <None Include="../../native/build/libleanshared*.so" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 </Project>

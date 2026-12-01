@@ -30,21 +30,63 @@ where it does, and flooring where it does).
 | `applyVat_adds_up` | At 19 % and 0 %, gross is net plus VAT for any net of whole cents (not at every rate, and not for fractions of a cent: both shown). |
 | `vatFromGross_close`, `vatFromGross_inverts_applyVat` | The VAT taken back out of a gross is within half a cent of what it contains, and is exactly the VAT `ApplyVat` added. |
 
+`ZektorVerified/Storage.lean`: how a database's storage grows, what the part above its plan
+costs, and how large the pool on its node is made. A database has two sizes: what its cluster
+was asked for, and what was confirmed and is billed.
+
+| Theorem | Says |
+|---|---|
+| `abovePlan_zero_iff` | Storage at or below the plan costs nothing, and above it costs something (€0.15 a GB). |
+| `abovePlan_mono` | More storage never costs less, and a plan that includes more never charges more. |
+| `gbOf_mono` | More MB never round to fewer whole GB. |
+| `planChange_keeps_grown` | A plan change asks for the larger of the storage now and the new plan's. |
+| `step_grows` | One grow, plan change or restore, whatever its outcome, shrinks neither size and keeps confirmed ≤ asked. |
+| `storage_never_shrinks` | No sequence of them shrinks either size, and confirmed ≤ asked still holds. |
+| `charge_never_falls` | On the same plan, no sequence of them lowers the charge for storage above it. |
+| `storage_within_limit` | Operations within a limit (grows the API accepts, plans and restore sources no larger) keep storage within it. |
+| `poolGb_covers` | A node's pool backs what is sold on it with a fifth on top: 1.2 · sold ≤ pool. |
+| `poolGb_steps` | A pool is at least 10 GB and a multiple of 10 GB. |
+| `poolGb_least` | It is the smallest pool that is both. |
+| `poolGb_mono` | Selling more never asks for a smaller pool. |
+| `nodeStep_backs` | One sale (room made first) or release keeps the pool backing what is sold, and never shrinks it. |
+| `pool_backs_sold` | So does any sequence of them. |
+
+`ZektorVerified/IpAcl.lean`: the IP rule document the backend publishes for the edge proxies, and
+the decision the proxies make from it on each connection, with each range matched as
+`Cidr.contains` matches it.
+
+| Theorem | Says |
+|---|---|
+| `lookup_map` | Looking a role up in the published list finds its ranges exactly when it is listed. |
+| `mem_roleKeys` | A role is listed exactly when it has rules. |
+| `allowed_iff` | Given the published document, with ranges matched as `Cidr.contains` matches them, a connection as a role is allowed exactly when the rules for the whole database are none or one contains its address, and the rules for that role are none or one contains it. |
+| `no_rules_allow_all` | With no rules, every connection is allowed. |
+
 `ZektorVerified/Export.lean` exports these definitions to C. The `_spec` theorems state that each
 export computes the proven definition.
+
+| Theorem | Says |
+|---|---|
+| `storage_spec` | The storage exports compute `gbOf`, `abovePlanCents`, `keptMb` and `poolGb`. |
+| `aclDocument_spec` | The IP rule export computes `publish` on the rules it is given. |
 
 ## How it reaches C#
 
 Two ways, both in this repo:
 
 1. **Native library.** `native/build.sh` compiles the Lean code to C and links it, with the parts
-   of the Lean runtime it uses, into one library (`libzektor_verified.dylib` / `.so`, about 11 MB,
-   needing nothing else from Lean). `dotnet/Zektor.Verified` calls it through P/Invoke: the code
-   that runs is the code that was proven.
+   of the Lean runtime it uses, into one library (`libzektor_verified.dylib`, about 11 MB, needing
+   nothing else from Lean). On Linux, where Lean's static runtime can't go into a shared library,
+   `libzektor_verified.so` loads Lean's `libleanshared.so`, which the script copies beside it.
+   `dotnet/Zektor.Verified` calls it through P/Invoke: the code that runs is the code that was
+   proven.
 2. **Differential tests.** `dotnet/Zektor.Verified.Tests` runs the backend's own `CidrRange`
    against the proven functions on random addresses and prefixes (FsCheck, 20,000 cases per
    property, IPv4 and IPv6), and its `BillingArithmetic` on random prices, stretches, shares,
-   credit and VAT rates (20,000 cases per function). Any disagreement fails the build, so the
+   credit and VAT rates (20,000 cases per function), its storage rules (`StorageGrowthService`,
+   the plan change in `BuildScaledConfig`, `StoragePoolService.RequiredSizeGb`) on random sizes,
+   weighted to where rounding turns, and the IP rule document `IpRestrictionService.BuildDocument`
+   publishes on random sets of rules (20,000 cases each). Any disagreement fails the build, so the
    backend can stay plain C#.
 
    The backend's `decimal` keeps 28 or 29 significant digits, so of several lines with exactly
@@ -52,14 +94,14 @@ Two ways, both in this repo:
    (`EqualRemainders_EitherLineMayGetTheCent`). `apportioning` holds along every order, and the
    tests allow either line there and nowhere else.
 
-Only numbers cross the boundary. The IPv6 and billing functions allocate Lean numbers, so each
-calling thread is registered with the Lean runtime once; the wrappers do that.
+Only numbers cross the boundary. The IPv6, billing, storage and IP rule functions allocate Lean
+numbers, so each calling thread is registered with the Lean runtime once; the wrappers do that.
 
 ## Run
 
 Needs [elan](https://github.com/leanprover/elan) (Lean `v4.34.1`, pinned in `lean-toolchain`) and
 the .NET 9 SDK. The tests expect the backend checked out beside this repo, or
-`-p:ZektorBackend=/path/to/RedisBaaS.csproj`; the billing tests need its `BillingArithmetic` class.
+`-p:ZektorBackend=/path/to/RedisBaaS.csproj`. The backend's CI runs them on every change to it.
 
 ```sh
 lake build                     # checks every proof
