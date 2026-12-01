@@ -4,8 +4,9 @@ namespace Zektor.Verified;
 
 /// <summary>
 /// The IP rule document the edge proxies read, published by the Lean definition proven in
-/// ZektorVerified/IpAcl.lean: the proxies' decision on it allows a connection exactly when the
-/// whole-database rules are none or one contains the address, and so do the role's.
+/// ZektorVerified/IpAcl.lean: with ranges matched as Cidr.contains matches them, the decision on it
+/// allows a connection exactly when the whole-database rules are none or one contains the address,
+/// and so do the role's.
 /// </summary>
 public static partial class VerifiedIpAcl
 {

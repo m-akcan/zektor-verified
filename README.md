@@ -65,6 +65,11 @@ the decision the proxies make from it on each connection, with each range matche
 `ZektorVerified/Export.lean` exports these definitions to C. The `_spec` theorems state that each
 export computes the proven definition.
 
+| Theorem | Says |
+|---|---|
+| `storage_spec` | The storage exports compute `gbOf`, `abovePlanCents`, `keptMb` and `poolGb`. |
+| `aclDocument_spec` | The IP rule export computes `publish` on the rules it is given. |
+
 ## How it reaches C#
 
 Two ways, both in this repo:
