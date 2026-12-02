@@ -8,54 +8,7 @@ What is proven in Lean, what is only checked another way, and what is open, by t
 it covers. Every proven box is also run against the backend's own C# on random inputs (20,000
 cases per property), on every backend change.
 
-```mermaid
-flowchart LR
-  subgraph billing["Billing"]
-    direction LR
-    b1["Proration<br/>0 ≤ cost ≤ the month;<br/>more hours never cost less"]:::proven
-    b2["Apportioning<br/>lines add up to the total,<br/>each within a cent of its share"]:::proven
-    b3["Invoice lines add up<br/>to its total"]:::proven
-    b4["Credit<br/>applied + charged = total,<br/>never negative"]:::proven
-    b5["VAT<br/>gross = net + VAT at 19 % and 0 %;<br/>taking it back out inverts it"]:::proven
-    b6["Storage above the plan,<br/>prorated"]:::open
-    b7["VAT total on<br/>the invoice PDF"]:::open
-  end
-
-  subgraph storage["Storage"]
-    direction LR
-    s1["Storage never shrinks<br/>(grows, plan changes, restores)"]:::proven
-    s2["On the same plan,<br/>the charge never falls"]:::proven
-    s3["Storage stays<br/>within its limit"]:::proven
-    s4["A node's pool backs what is sold:<br/>1.2 × sold, 10 GB steps, smallest such"]:::proven
-  end
-
-  subgraph ip["IP rules"]
-    direction LR
-    i1["Address ranges, IPv4 and IPv6:<br/>normalising, containment,<br/>wider ranges"]:::proven
-    i2["Rule document: allowed exactly<br/>when the database's and<br/>the role's rules allow it"]:::proven
-    i3["Edge proxy's Go matcher<br/>checked against the proof"]:::open
-    i4["IPv6 tests across<br/>the whole address space"]:::open
-  end
-
-  subgraph processes["Processes"]
-    direction LR
-    p1["Database lifecycle<br/>(create, move, upgrade, delete)"]:::modelled
-    p2["Payments: dunning,<br/>Mollie webhooks"]:::modelled
-    p3["HA switchover, major<br/>upgrade, free trials"]:::modelled
-    p4["Server capacity<br/>and admission"]:::tested
-    p5["Team roles × token scopes<br/>× pinned tokens"]:::tested
-  end
-
-  billing ~~~ storage ~~~ ip ~~~ processes
-
-  classDef proven fill:#dcfce7,stroke:#15803d,color:#14532d
-  classDef modelled fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a
-  classDef tested fill:#fef3c7,stroke:#b45309,color:#78350f
-  classDef open fill:#f3f4f6,stroke:#6b7280,color:#374151,stroke-dasharray:4 3
-```
-
-Green: proven in Lean. Blue: model-checked in TLA+ (backend repo). Amber: tested, not proven.
-Grey, dashed: open.
+![What is proven in Lean, and what is open](docs/proof-map.svg)
 
 The processes are not in Lean yet: their state machines are model-checked with TLA+ in the backend
 repo, capacity has concurrency tests on a real Postgres, and the permission matrix is tested
