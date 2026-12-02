@@ -2,6 +2,40 @@
 
 Parts of the Zektor backend, proven correct in Lean 4 and callable from C#.
 
+## At a glance
+
+What is proven in Lean, what is only checked another way, and what is open, by the part of Zektor
+it covers. Every proven box is also run against the backend's own C# on random inputs (20,000
+cases per property), on every backend change.
+
+![What is proven in Lean, and what is open](docs/proof-map.svg)
+
+The processes are not in Lean yet: their state machines are model-checked with TLA+ in the backend
+repo, capacity has concurrency tests on a real Postgres, and the permission matrix is tested
+exhaustively (5,031 combinations).
+
+## Results
+
+Run on 2026-12-02 against backend 3.51.0 (commit `a318e50`):
+
+| Check | Result |
+|---|---|
+| `lake build` (every proof) | 82 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 82) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 8 need none |
+| Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
+| CI | `lake build` on every push here; the differential tests on every backend change |
+
+What the proofs turned up in the backend, all fixed:
+
+- **IP rules.** The edge proxy read an IPv4-mapped IPv6 range (`::ffff:0:0/96`) as covering every
+  IPv4 client, while the backend's own range check said it covered none, so the lockout warning
+  and the edge disagreed. The backend refuses such ranges since 3.47.0.
+- **Billing.** A code comment said a database used for under about 43 minutes is free; with VAT
+  the bound is about 36 minutes. Corrected.
+- **Rounding.** With exactly equal remainders the backend's `decimal` may give the leftover cent to
+  a different line than line order would. `apportioning` holds for every order, so both are right;
+  the tests allow either there and nowhere else.
+
 ## What is proven
 
 `ZektorVerified/Cidr.lean`: the address ranges of IP rules, for any address width (32 bits for
