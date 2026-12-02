@@ -2,6 +2,90 @@
 
 Parts of the Zektor backend, proven correct in Lean 4 and callable from C#.
 
+## At a glance
+
+What is proven in Lean, what is only checked another way, and what is open, by the part of Zektor
+it covers. Every proven box is also run against the backend's own C# on random inputs (20,000
+cases per property), on every backend change.
+
+```mermaid
+flowchart TB
+  subgraph billing["Billing: invoices"]
+    direction TB
+    b1["Proration<br/>a stretch costs between nothing and the month;<br/>more hours never cost less"]:::proven
+    b2["Apportioning<br/>lines add up to the total,<br/>each within one cent of its share"]:::proven
+    b3["Invoice lines add up to its total"]:::proven
+    b4["Credit<br/>applied + charged = total; never negative"]:::proven
+    b5["VAT<br/>gross = net + VAT at 19 % and 0 %;<br/>taking VAT back out inverts it"]:::proven
+    b6["Storage above the plan, prorated"]:::open
+    b7["VAT total printed on the invoice PDF"]:::open
+  end
+
+  subgraph storage["Storage"]
+    direction TB
+    s1["A database's storage never shrinks<br/>(grows, plan changes, restores)"]:::proven
+    s2["On the same plan, the storage charge never falls"]:::proven
+    s3["Storage stays within its limit"]:::proven
+    s4["A node's pool backs what is sold on it<br/>(1.2 × sold, 10 GB steps, the smallest such)"]:::proven
+  end
+
+  subgraph ip["IP rules and the edge proxy"]
+    direction TB
+    i1["Address ranges (IPv4 and IPv6)<br/>normalising, containment, wider ranges"]:::proven
+    i2["The published rule document:<br/>a connection is allowed exactly when<br/>the database's and the role's rules allow it"]:::proven
+    i3["The edge proxy's Go matcher,<br/>checked against the proof"]:::open
+    i4["IPv6 differential tests<br/>across the whole address space"]:::open
+  end
+
+  subgraph processes["Processes"]
+    direction TB
+    p1["Database lifecycle<br/>(create, move, upgrade, delete)"]:::modelled
+    p2["Payments: dunning and Mollie webhooks"]:::modelled
+    p3["HA switchover, major upgrade, free trials"]:::modelled
+    p4["Server capacity and admission"]:::tested
+    p5["Team roles × token scopes × pinned tokens"]:::tested
+  end
+
+  subgraph legend["Legend"]
+    direction LR
+    l1["Proven in Lean"]:::proven
+    l2["Model-checked in TLA+ (backend repo)"]:::modelled
+    l3["Tested, not proven"]:::tested
+    l4["Open"]:::open
+  end
+
+  classDef proven fill:#dcfce7,stroke:#15803d,color:#14532d
+  classDef modelled fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a
+  classDef tested fill:#fef3c7,stroke:#b45309,color:#78350f
+  classDef open fill:#f3f4f6,stroke:#6b7280,color:#374151,stroke-dasharray:4 3
+```
+
+The processes are not in Lean yet: their state machines are model-checked with TLA+ in the backend
+repo, capacity has concurrency tests on a real Postgres, and the permission matrix is tested
+exhaustively (5,031 combinations).
+
+## Results
+
+Run on 2026-12-02 against backend 3.51.0 (commit `a318e50`):
+
+| Check | Result |
+|---|---|
+| `lake build` (every proof) | 82 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 82) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 8 need none |
+| Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
+| CI | `lake build` on every push here; the differential tests on every backend change |
+
+What the proofs turned up in the backend, all fixed:
+
+- **IP rules.** The edge proxy read an IPv4-mapped IPv6 range (`::ffff:0:0/96`) as covering every
+  IPv4 client, while the backend's own range check said it covered none, so the lockout warning
+  and the edge disagreed. The backend refuses such ranges since 3.47.0.
+- **Billing.** A code comment said a database used for under about 43 minutes is free; with VAT
+  the bound is about 36 minutes. Corrected.
+- **Rounding.** With exactly equal remainders the backend's `decimal` may give the leftover cent to
+  a different line than line order would. `apportioning` holds for every order, so both are right;
+  the tests allow either there and nowhere else.
+
 ## What is proven
 
 `ZektorVerified/Cidr.lean`: the address ranges of IP rules, for any address width (32 bits for
