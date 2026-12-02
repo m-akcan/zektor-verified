@@ -9,56 +9,53 @@ it covers. Every proven box is also run against the backend's own C# on random i
 cases per property), on every backend change.
 
 ```mermaid
-flowchart TB
-  subgraph billing["Billing: invoices"]
-    direction TB
-    b1["Proration<br/>a stretch costs between nothing and the month;<br/>more hours never cost less"]:::proven
-    b2["Apportioning<br/>lines add up to the total,<br/>each within one cent of its share"]:::proven
-    b3["Invoice lines add up to its total"]:::proven
-    b4["Credit<br/>applied + charged = total; never negative"]:::proven
-    b5["VAT<br/>gross = net + VAT at 19 % and 0 %;<br/>taking VAT back out inverts it"]:::proven
-    b6["Storage above the plan, prorated"]:::open
-    b7["VAT total printed on the invoice PDF"]:::open
+flowchart LR
+  subgraph billing["Billing"]
+    direction LR
+    b1["Proration<br/>0 ≤ cost ≤ the month;<br/>more hours never cost less"]:::proven
+    b2["Apportioning<br/>lines add up to the total,<br/>each within a cent of its share"]:::proven
+    b3["Invoice lines add up<br/>to its total"]:::proven
+    b4["Credit<br/>applied + charged = total,<br/>never negative"]:::proven
+    b5["VAT<br/>gross = net + VAT at 19 % and 0 %;<br/>taking it back out inverts it"]:::proven
+    b6["Storage above the plan,<br/>prorated"]:::open
+    b7["VAT total on<br/>the invoice PDF"]:::open
   end
 
   subgraph storage["Storage"]
-    direction TB
-    s1["A database's storage never shrinks<br/>(grows, plan changes, restores)"]:::proven
-    s2["On the same plan, the storage charge never falls"]:::proven
-    s3["Storage stays within its limit"]:::proven
-    s4["A node's pool backs what is sold on it<br/>(1.2 × sold, 10 GB steps, the smallest such)"]:::proven
+    direction LR
+    s1["Storage never shrinks<br/>(grows, plan changes, restores)"]:::proven
+    s2["On the same plan,<br/>the charge never falls"]:::proven
+    s3["Storage stays<br/>within its limit"]:::proven
+    s4["A node's pool backs what is sold:<br/>1.2 × sold, 10 GB steps, smallest such"]:::proven
   end
 
-  subgraph ip["IP rules and the edge proxy"]
-    direction TB
-    i1["Address ranges (IPv4 and IPv6)<br/>normalising, containment, wider ranges"]:::proven
-    i2["The published rule document:<br/>a connection is allowed exactly when<br/>the database's and the role's rules allow it"]:::proven
-    i3["The edge proxy's Go matcher,<br/>checked against the proof"]:::open
-    i4["IPv6 differential tests<br/>across the whole address space"]:::open
+  subgraph ip["IP rules"]
+    direction LR
+    i1["Address ranges, IPv4 and IPv6:<br/>normalising, containment,<br/>wider ranges"]:::proven
+    i2["Rule document: allowed exactly<br/>when the database's and<br/>the role's rules allow it"]:::proven
+    i3["Edge proxy's Go matcher<br/>checked against the proof"]:::open
+    i4["IPv6 tests across<br/>the whole address space"]:::open
   end
 
   subgraph processes["Processes"]
-    direction TB
+    direction LR
     p1["Database lifecycle<br/>(create, move, upgrade, delete)"]:::modelled
-    p2["Payments: dunning and Mollie webhooks"]:::modelled
-    p3["HA switchover, major upgrade, free trials"]:::modelled
-    p4["Server capacity and admission"]:::tested
-    p5["Team roles × token scopes × pinned tokens"]:::tested
+    p2["Payments: dunning,<br/>Mollie webhooks"]:::modelled
+    p3["HA switchover, major<br/>upgrade, free trials"]:::modelled
+    p4["Server capacity<br/>and admission"]:::tested
+    p5["Team roles × token scopes<br/>× pinned tokens"]:::tested
   end
 
-  subgraph legend["Legend"]
-    direction LR
-    l1["Proven in Lean"]:::proven
-    l2["Model-checked in TLA+ (backend repo)"]:::modelled
-    l3["Tested, not proven"]:::tested
-    l4["Open"]:::open
-  end
+  billing ~~~ storage ~~~ ip ~~~ processes
 
   classDef proven fill:#dcfce7,stroke:#15803d,color:#14532d
   classDef modelled fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a
   classDef tested fill:#fef3c7,stroke:#b45309,color:#78350f
   classDef open fill:#f3f4f6,stroke:#6b7280,color:#374151,stroke-dasharray:4 3
 ```
+
+Green: proven in Lean. Blue: model-checked in TLA+ (backend repo). Amber: tested, not proven.
+Grey, dashed: open.
 
 The processes are not in Lean yet: their state machines are model-checked with TLA+ in the backend
 repo, capacity has concurrency tests on a real Postgres, and the permission matrix is tested
