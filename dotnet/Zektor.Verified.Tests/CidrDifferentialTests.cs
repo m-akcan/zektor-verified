@@ -76,7 +76,7 @@ public class CidrDifferentialTests
     /// <summary>
     /// The client is the network's address with one bit flipped (inside exactly when the bit is
     /// past the prefix), with its top k bits kept and the rest random, the same address, or any
-    /// other, so both answers occur at every prefix.
+    /// other, so both answers occur at every prefix but /0, which contains everything.
     /// </summary>
     private static readonly Gen<V6Pair> V6Pairs =
         from range in V6Ranges
