@@ -18,13 +18,74 @@ public class CidrDifferentialTests
 
     private static IPAddress V4(uint v) => new([(byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v]);
 
-    private static IPAddress V6(ulong hi, ulong lo)
+    private static IPAddress V6(UInt128 v)
     {
         var b = new byte[16];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(b, hi);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(b.AsSpan(8), lo);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(b, v);
         return new IPAddress(b);
     }
+
+    // ---- IPv6 generators ----
+    // FsCheck's default ulong grows with the test size and stays under 100, which kept both halves
+    // of every IPv6 case below 100 (0:0:0:a::b). These draw the whole 128 bits instead.
+
+    private static readonly Gen<ulong> AnyHalf =
+        Gen.Choose(int.MinValue, int.MaxValue).SelectMany(a => Gen.Choose(int.MinValue, int.MaxValue), (a, b) => (ulong)(uint)a << 32 | (uint)b);
+
+    private static UInt128 Bit(int k) => UInt128.One << (127 - k);
+
+    /// <summary>The top <paramref name="bits"/> bits set.</summary>
+    private static UInt128 Mask(int bits) => bits == 0 ? UInt128.Zero : UInt128.MaxValue << (128 - bits);
+
+    /// <summary>
+    /// About half uniform over all 128 bits, the rest from the regions where the rules turn: ::, ::1 and all
+    /// ones, IPv4-mapped ::ffff:0:0/96, IPv4-compatible ::/96 and the ::/104 that stays IPv6,
+    /// link-local fe80::/10, and one bit set or cleared anywhere, the high ones included.
+    /// </summary>
+    private static readonly Gen<UInt128> V6Addresses = Gen.Frequency(
+        (8, AnyHalf.SelectMany(_ => AnyHalf, (hi, lo) => new UInt128(hi, lo))),
+        (1, Gen.Elements(UInt128.Zero, UInt128.One, UInt128.MaxValue)),
+        (2, AnyHalf.Select(v => (UInt128)(0xFFFF_0000_0000UL | (uint)v))),
+        (1, AnyHalf.Select(v => (UInt128)(uint)v)),
+        (1, Gen.Choose(0, 0xFF_FFFF).Select(v => (UInt128)(uint)v)),
+        (2, AnyHalf.SelectMany(_ => AnyHalf, (hi, lo) => new UInt128(0xFE80_0000_0000_0000UL | hi & 0x003F_FFFF_FFFF_FFFFUL, lo))),
+        (1, Gen.Choose(0, 127).Select(Bit)),
+        (1, Gen.Choose(0, 127).Select(k => ~Bit(k))));
+
+    /// <summary>Any prefix, a quarter of the time one on a boundary.</summary>
+    private static readonly Gen<int> V6Prefixes = Gen.Frequency(
+        (3, Gen.Choose(0, 128)),
+        (1, Gen.Elements(0, 1, 10, 63, 64, 65, 95, 96, 97, 127, 128)));
+
+    /// <summary>IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d outside ::/104), which the backend refuses as a rule.</summary>
+    private static bool EmbedsIPv4(UInt128 a) => a >> 32 == 0xFFFFu || (a >> 32 == 0u && a >> 24 != 0u);
+
+    public sealed record V6Range(UInt128 Address, int Prefix)
+    {
+        public override string ToString() => $"{V6(Address)}/{Prefix}";
+    }
+
+    private static readonly Gen<V6Range> V6Ranges =
+        V6Addresses.SelectMany(_ => V6Prefixes, (a, p) => new V6Range(a, p));
+
+    public sealed record V6Pair(UInt128 Network, int Prefix, UInt128 Client)
+    {
+        public override string ToString() => $"{V6(Network)}/{Prefix} and {V6(Client)}";
+    }
+
+    /// <summary>
+    /// The client is the network's address with one bit flipped (inside exactly when the bit is
+    /// past the prefix), with its top k bits kept and the rest random, the same address, or any
+    /// other, so both answers occur at every prefix.
+    /// </summary>
+    private static readonly Gen<V6Pair> V6Pairs =
+        from range in V6Ranges
+        from client in Gen.Frequency(
+            (3, Gen.Choose(0, 127).Select(k => range.Address ^ Bit(k))),
+            (3, Gen.Choose(0, 128).SelectMany(_ => V6Addresses, (k, r) => range.Address & Mask(k) | r & ~Mask(k))),
+            (1, Gen.Constant(range.Address)),
+            (2, V6Addresses))
+        select new V6Pair(range.Address, range.Prefix, client);
 
     private static string Backend(string input) =>
         CidrRange.TryNormalize(input, out var normalized) ? normalized : throw new Exception($"backend refused {input}");
@@ -49,13 +110,15 @@ public class CidrDifferentialTests
         return Backend($"{a}/{prefix}") == $"{VerifiedCidr.Normalize(a, prefix)}/{prefix}";
     }
 
+    /// <summary>An address with an IPv4 address in it is refused, at any prefix; every other agrees.</summary>
     [Property(MaxTest = Runs)]
-    public bool NormalizeV6_AgreesWithBackend(ulong hi, ulong lo, byte prefixSeed)
+    public Property NormalizeV6_AgreesWithBackend() => Prop.ForAll(Arb.From(V6Ranges), r =>
     {
-        var prefix = prefixSeed % 129;
-        var a = V6(hi, lo);
-        return Backend($"{a}/{prefix}") == $"{VerifiedCidr.Normalize(a, prefix)}/{prefix}";
-    }
+        var accepted = CidrRange.TryNormalize(r.ToString(), out var normalized);
+        return EmbedsIPv4(r.Address)
+            ? !accepted
+            : accepted && normalized == $"{VerifiedCidr.Normalize(V6(r.Address), r.Prefix)}/{r.Prefix}";
+    });
 
     [Property(MaxTest = Runs)]
     public bool BareAddress_IsItsOwnRange(uint address)
@@ -75,15 +138,21 @@ public class CidrDifferentialTests
         return CidrRange.Contains(stored, V4(x)) == VerifiedCidr.Contains(net, prefix, V4(x));
     }
 
+    /// <summary>
+    /// A range the backend refuses to store is matched in the form Lean normalises it to, so
+    /// Contains is compared on IPv4-mapped and -compatible networks too.
+    /// </summary>
     [Property(MaxTest = Runs)]
-    public bool ContainsV6_AgreesWithBackend(ulong hi, ulong lo, ulong otherLo, byte prefixSeed, bool near)
+    public Property ContainsV6_AgreesWithBackend() => Prop.ForAll(Arb.From(V6Pairs), c =>
     {
-        var prefix = prefixSeed % 129;
-        var x = V6(hi, near ? otherLo : ~lo);
-        var stored = Backend($"{V6(hi, lo)}/{prefix}");
+        var input = $"{V6(c.Network)}/{c.Prefix}";
+        var stored = CidrRange.TryNormalize(input, out var normalized)
+            ? normalized
+            : $"{VerifiedCidr.Normalize(V6(c.Network), c.Prefix)}/{c.Prefix}";
         var net = IPAddress.Parse(stored[..stored.IndexOf('/')]);
-        return CidrRange.Contains(stored, x) == VerifiedCidr.Contains(net, prefix, x);
-    }
+        var x = V6(c.Client);
+        return CidrRange.Contains(stored, x) == VerifiedCidr.Contains(net, c.Prefix, x);
+    });
 
     [Fact]
     public void V6_FromManyThreads()
