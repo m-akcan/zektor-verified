@@ -1954,4 +1954,26 @@ theorem deferralBillable_invariant (h : Reachable P c s) : DeferralBillable P s 
     have := hi.open_not_live ho hv hc
     rw [hl] at this; cases this
 
+/-! ## The deferral age as first worded -/
+
+/-- No open deferral is older than the cap allows while the customer has a database: more than the
+cap of finished months after it, none of which billed it. Admin deferrals included. -/
+def DeferralAgeAsWorded (P : Params) (s : State) : Prop :=
+  P.hasDb s.now = true → ∀ d, openDeferral s d = true → s.now - 1 - P.cap ≤ d
+
+/-- One small month, as the TLA+ configs scale it. -/
+def oneSmallMonth : Params := ⟨fun m => if m = 1 then 2 else 0, 8, 2, fun _ => true⟩
+
+/-- **As first worded, the deferral age breaks, by design.** Bill defers a small month; billing is
+an admin's click, and no later month has usage, so nothing bills it while months pass. -/
+theorem deferralAgeAsWorded_breaks :
+    ∃ s, Reachable oneSmallMonth 0 s ∧ ¬ DeferralAgeAsWorded oneSmallMonth s := by
+  have r1 : Reachable oneSmallMonth 0 (deferAs (init 0) 1 .auto) :=
+    .step .init (.billDefers _ 1 (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide))
+  refine ⟨tick (tick (tick (deferAs (init 0) 1 .auto))),
+    .step (.step (.step r1 (.timePasses _)) (.timePasses _)) (.timePasses _), fun h => ?_⟩
+  have := h rfl 1 (by decide)
+  revert this; decide
+
 end ZektorVerified.Processes.BillingDeferrals
