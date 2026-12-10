@@ -693,6 +693,38 @@ theorem halfFinished_afterDeletion :
     (Step.delJob true rfl))
     (Step.routeHalf _ rfl rfl), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- **Before 3.73.5 (#446), the same deletion during the route writes was cleaned up.** The run
+at Recovering, the deletion asked for and its job run, then the route writes fail with nothing
+written: the stage is not yet Routed, so the put-back runs, finds the database deleted, deletes the
+copy and gives back the reservation, with no push. Nineteen steps. In 3.73.5 the same timing is
+"Move half-finished", the copy and the reservation kept (`halfFinished_afterDeletion`): for this
+timing, 3.73.5 leaves more behind than 3.73.4 did. -/
+theorem deletedDuringRoute_cleared_before446 :
+    ∃ s, Reachable before446 .plain true s ∧ s.status = .deleted ∧ s.cp = .none ∧
+      s.route = .none ∧ s.resv = none ∧ s.acts 0 = .failure ∧ s.run = none ∧ s.hand = false := by
+  refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
+    (.step (.step (.step (.step (.step (.step (.step
+    .init
+    Step.request)
+    (Step.start 0 rfl rfl (first_only rfl) rfl (fun h => by cases h) (fun _ h => by cases h)))
+    (Step.stopOk _ rfl rfl rfl))
+    (Step.clearOk _ rfl rfl))
+    (Step.archiveOk _ rfl rfl))
+    (Step.hibOk _ rfl rfl (by decide)))
+    (Step.deployOk _ rfl rfl))
+    (Step.verifyOk _ rfl rfl rfl (fun _ => rfl)))
+    (Step.stillOk _ rfl rfl rfl))
+    (Step.delReq (by decide) (by decide)))
+    (Step.delJob true rfl))
+    (Step.routeFail _ rfl rfl))
+    (Step.pbRead _ rfl rfl))
+    (Step.pbCopy _ rfl rfl))
+    (Step.pbWake _ rfl rfl (by decide)))
+    (Step.pbRoute _ rfl rfl))
+    (Step.pbClear _ rfl rfl))
+    (Step.pbRelease _ rfl rfl))
+    (Step.pbStatus _ rfl rfl), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 
 /-! ## The rules -/
 

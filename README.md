@@ -25,8 +25,8 @@ Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 454 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 454) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 56 need none |
+| `lake build` (every proof) | 455 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 455) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 56 need none |
 | Differential tests against the backend's C# | 39 of 39 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -57,7 +57,7 @@ admin must do something the page offers but shouldn't be done then.
 |---|---|---|---|
 | 1 | Server move: a restart or deploy after the original is hibernated leaves the database in maintenance; the re-run is refused and the push asks for a hand (`cutOff_leavesDown`). | A restart or deploy during a move | By design |
 | 2 | Server move: a restart between recording the target and deleting the original made the re-run refuse, the action end Failed though the database had moved, and the original stay hibernated on the source (`originalKept_afterRestart_before446`). | Bad timing | Fixed in 3.73.5 (#446) |
-| 3 | Server move: a restart mid-move and then a deletion left the copy, the target's reservation or both behind for good, with no push (`orphanCopy_afterDeletion_before446`, `reservationKept_afterDeletion_before446`). | Bad timing | Fixed in 3.73.5 (#446) |
+| 3 | Server move: a restart mid-move and then a deletion left the copy, the target's reservation or both behind for good, with no push (`orphanCopy_afterDeletion_before446`, `reservationKept_afterDeletion_before446`). The same leftover by another path is row 15. | Bad timing | Fixed in 3.73.5 (#446) |
 | 4 | Server move: when `SetRoute` landed and `SetEndpointRoutes` failed, the put-back deleted the copy that had taken writes (`servedCopyDeleted_before446`). | Bad timing | Fixed in 3.73.5 (#446) |
 | 5 | Storage move, plain into encrypted: CNPG fails back to the old instance between S8 and S9; the only copy is plaintext while the record says encrypted, and the move is stuck (`stuckOnPlain_recordedEnc`). | Bad timing | Open |
 | 6 | Storage move: Recover on a move refused at its plan writes Active over another change's maintenance, such as a minor upgrade's (`maintenanceHeld_breaks_byRecovery`). | Admin mistake | Open |
@@ -72,7 +72,7 @@ admin must do something the page offers but shouldn't be done then.
 | 13c | Lifecycle: a customer's delete writes Deleting over Maintenance while an upgrade or a move holds it. | Bad timing | Open |
 | 13d | Lifecycle: dunning queues its teardowns before its save, so a teardown that starts first finds the database not being deleted and refuses it. Not modelled (one step here). | Bad timing | Open |
 | 14 | Server move: the check accepted an encrypted database while the target's encryption was ready; it stopped being ready and the copy landed on the plain dataset (`encLost_before439`). | Bad timing | Fixed in #439 |
-| 15 | Server move, found against 3.73.5: a deletion completes while the run writes the route, then the route writes fail. The catch reads the status loaded before the deletion, so the push is "Move half-finished", whose hand fix finishes the move: the copy stays, booked and routed to, for a deleted database (`halfFinished_afterDeletion`). | Bad timing | Open |
+| 15 | Server move, found against 3.73.5: a deletion completes while the run writes the route, then the route writes fail. The catch reads the status loaded before the deletion, so the push is "Move half-finished", whose hand fix finishes the move: the copy stays, booked and routed to, for a deleted database (`halfFinished_afterDeletion`). 3.73.4 took the copy and the reservation away here (`deletedDuringRoute_cleared_before446`), so this is a regression of #446 for this timing. | Bad timing | Open; new in 3.73.5 (#446) |
 
 ## What is proven
 
@@ -472,7 +472,7 @@ ended move left. For any number of requests, failures, restarts and deletions:
 | `rerun_recordedFinishes` | Since 3.73.5, a re-run of a move on record on the target is not refused: its action ends Success. |
 | `rerun_deletedClears` | Since 3.73.5, a re-run that finds the database deleted on the source with the move's reservation still there takes the copy, the route and the reservation away, or a push asks for a hand. |
 | `delJob_clears` | Since 3.73.5, the deletion job, on a database whose move no longer runs, leaves no copy and no reservation, or a push asks for a hand. |
-| `deleted_leavesNothing` | Since 3.73.5, a deleted database on the source with no run and no job queued has no copy and no reservation left, or a push has asked for a hand (`inv2_reachable`). |
+| `deleted_leavesNothing` | Since 3.73.5, a deleted database on the source with no run and no job queued has no copy and no reservation left, or a push has asked for a hand (`inv2_reachable`). Once any push has asked, it says nothing more; `delJob_clears` and `rerun_deletedClears` are the step-by-step statements. |
 | `encKept_invariant` | Since #439, a database on record as encrypted has any copy encrypted. |
 | `encRec`, `encStays` | Since #439, a database on the encrypted dataset stays on record as encrypted, with any copy encrypted, whatever the target's encryption does. |
 | `putBack_leavesOld` | A put-back that found the database alive ends with the original running, no copy, the source's route, the source on record with its class, the reservation given back, and Active (or Deleting, if a deletion came meanwhile). |
@@ -486,6 +486,7 @@ ended move left. For any number of requests, failures, restarts and deletions:
 | `cutOff_leavesDown` | Also in 3.73.5: a restart after the hibernation: the re-run is refused (maintenance), the move ends failed, the database down until a hand fixes it. Eight steps; by design, the push asks for the hand. |
 | `routeToDeleted` | Also in 3.73.5: the put-back reads the database alive, a deletion lands, the put-back routes it to the source: a route to a deleted database, for good. Thirteen steps; timing. |
 | `halfFinished_afterDeletion` | 3.73.5: a deletion completes while the run writes the route (the move's copy and reservation are kept, the move still runs), then the route writes fail. The catch reads the status loaded before the deletion, so the push is "Move half-finished", whose hand fix finishes the move: the copy stays, booked and routed to, for a deleted database. Twelve steps; timing. |
+| `deletedDuringRoute_cleared_before446` | Before 3.73.5 the same timing, with the route writes failing before anything was written, ended in a put-back that found the database deleted and took the copy and the reservation away, with no push. Nineteen steps. For this timing 3.73.5 leaves more behind than 3.73.4 did. |
 
 So the rules hold as far as the code supports them:
 - at most one move per database at a time: holds (`oneMove`);
@@ -506,7 +507,8 @@ So the rules hold as far as the code supports them:
   before 3.73.5, `originalKept_afterRestart_before446`). After a deletion during a move, since
   3.73.5 no copy or reservation is left without a push (`deleted_leavesNothing`; broke before,
   `orphanCopy_afterDeletion_before446`, `reservationKept_afterDeletion_before446`), but the push
-  can ask for the wrong hand (`halfFinished_afterDeletion`), and a put-back can still route a
+  can ask for the wrong hand (`halfFinished_afterDeletion`, a timing 3.73.4 cleaned up:
+  `deletedDuringRoute_cleared_before446`), and a put-back can still route a
   deleted database (`routeToDeleted`).
 
 Left out:
@@ -516,6 +518,9 @@ Left out:
 - A re-run whose action has already ended (a restart during the server cleanup): `finish` is one
   step here, so there is none.
 - Jobs queued before 3.73.5 with the old three-argument signature.
+- `ResumeAsync`'s refusal when the job's source is the target or no longer exists: here a re-run
+  that finds the target on record always finishes the move, so `rerun_recordedFinishes` covers
+  only re-runs whose source is the one the move started from.
 - The plan checks other than the status, the other actions, the encryption and the server.
 - The server cleanup after a move, and a source server deleted once empty.
 - How long anything takes (the 30-minute restore wait, the 10-minute hibernation wait).
