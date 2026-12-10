@@ -9,3 +9,4 @@ import ZektorVerified.Processes.BillingDeferralsMoney
 import ZektorVerified.Processes.DatabaseLifecycle
 import ZektorVerified.Processes.TrialLifecycle
 import ZektorVerified.Processes.MajorUpgrade
+import ZektorVerified.Processes.HaSwitchover
