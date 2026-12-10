@@ -2,7 +2,7 @@
 # Server moves
 
 One Postgres database moved by an admin from its server (the source) to another (the target)
-(`ServerMoveService`, backend 3.73.4, commit `b8bbc2b`). The servers are separate k3s clusters, so
+(`ServerMoveService`, backend 3.73.5, #446, commit `6fa83a1`). The servers are separate k3s clusters, so
 the copy is recovered on the target from the database's own archive, after the original has been
 stopped, its last WAL archived and the original hibernated. It is read from the code; the
 backend's TLA+ model `verification/server-move/` takes the liveness this one leaves out.
@@ -24,16 +24,24 @@ The steps, after the code:
   `ReserveTargetAsync` (`Reservations.SetAsync`: a row of this action, or of an action no longer
   running, is kept and books nothing again). Every other check is abstracted: a job may always be
   refused.
+* `resumeFinish`, `resumeDeleted`: since 3.73.5 (#446), `ResumeAsync` first: a re-run that finds
+  the target on record finishes the move (`FinishAsync`: the original deleted, best effort; the
+  action Success); one that finds the database deleted on the source with its reservation still
+  there puts it back from Routed (the copy deleted, the route cleared, the reservation given back;
+  `resumeDeletedFail` when that fails). The check refuses neither.
 * `stop…` to `finish…`: the move. `stop`: `EnsureRoomAsync`, then `TrySet` Active → Maintenance.
   `clear`: `ClearRoute`. `archive`: clients terminated, checkpoint, last WAL switched and archived.
   `hib`: hibernation. `deploy`: the old copy deleted, the restore manifest (its class from
   `PoolClasses.ForMovedAsync`) deployed. `verify`: ready, then `VerifyCompleteAsync`. `still`:
-  `StillAsync` Maintenance. `route`: `SetRoute`, `SetEndpointRoutes`, then the stage is Routed.
+  `StillAsync` Maintenance. `route`: since 3.73.5 the stage is Routed, then `RouteToAsync`
+  (`SetRoute`, `SetEndpointRoutes`, three tries), whose failure is "Move half-finished"; before,
+  the stage became Routed after the two writes (`Guards.routedEarly`).
   `record`: `RecordMoveAsync`. `delOrig`: the original deleted (best effort). `finish`.
 * `pb…`: `PutBackAsync`, by stage, for a failure before the route moves or after a deletion.
 * `cut`: a restart; Hangfire runs the job again, from its check.
 * `delReq`, `delJob`: a deletion (by the customer or by dunning, also under maintenance) and its
-  job (`InstanceDeletion`: frees the share of the server on record while `CapacityHeld`, gives back
+  job (`InstanceDeletion`: since 3.73.5 first deletes the copy a move that has ended left on its
+  reservation's server; frees the share of the server on record while `CapacityHeld`, gives back
   every reservation but a running move's, deletes the cluster on the server on record, clears the
   route), one step.
 * `flip`: the target's encryption becomes ready or stops being. `write`: a client writes through
@@ -130,22 +138,27 @@ structure Body where
   deriving DecidableEq, Repr
 
 /-- What the code does where versions differ. `keepEnc`: an encrypted database's copy stays
-encrypted (`ForMovedAsync`, backend #439). `routedEarly`: the stage is Routed as soon as the
-route points at the target (proposed). -/
+encrypted (`ForMovedAsync`, backend #439). `routedEarly`: the stage is Routed before the route
+is written, so a failing route write ends the run half-finished rather than in a put-back
+(3.73.5, #446). `resume`: a re-run first finishes a move on record on the target, or takes away
+the copy and the reservation of a move whose database was deleted meanwhile, and the deletion
+job deletes a copy that an ended move left (3.73.5, #446). -/
 structure Guards where
   keepEnc : Bool
   routedEarly : Bool
+  resume : Bool
 
 /-- The code before backend #439. -/
-def before439 : Guards := ⟨false, false⟩
+def before439 : Guards := ⟨false, false, false⟩
 
-/-- The code (3.73.4). -/
-def code : Guards := ⟨true, false⟩
+/-- The code before 3.73.5 (#446): 3.73.4. -/
+def before446 : Guards := ⟨true, false, false⟩
 
-/-- The code with the stage set to Routed as soon as the route points at the target. -/
-def fixed : Guards := ⟨true, true⟩
+/-- The code (3.73.5). -/
+def code : Guards := ⟨true, true, true⟩
 
-/-- One database and its move. -/
+/-- One database and its move. `hand`: a push has asked an admin to finish or clean up by hand
+(a ghost: the code keeps no such field). -/
 structure State where
   status : St
   rowT : Bool
@@ -164,6 +177,7 @@ structure State where
   n : Nat
   q : Nat → Bool
   run : Option Body
+  hand : Bool
 
 /-- The class a pooled volume gets on the target (`PoolClasses.ForNodeAsync`). -/
 def forNode (ready : Bool) : Cls := if ready then .enc else .plain
@@ -207,6 +221,17 @@ def State.releaseAll (s : State) : State :=
 def State.dropRow (s : State) : State :=
   if s.rowT then { s with cp := .none } else { s with src := .none }
 
+/-- The deletion job, since 3.73.5, first deletes the copy a move that has ended left on its
+reservation's server, when that isn't the server on record; when that fails, a push asks for a
+hand. -/
+def State.dropCopy (G : Guards) (ok : Bool) (s : State) : State :=
+  match s.resv with
+  | some k =>
+    if G.resume = true ∧ s.acts k ≠ .running ∧ s.rowT = false then
+      (if ok then { s with cp := .none } else { s with hand := true })
+    else s
+  | none => s
+
 /-- The deletion job. -/
 def State.delJob (s : State) : State :=
   { s.freeRow.releaseAll.dropRow with route := .none, status := .deleted }
@@ -235,6 +260,7 @@ def init (c : Cls) (ready : Bool) : State where
   n := 0
   q := fun _ => false
   run := none
+  hand := false
 
 /-- One step of the code, or of what happens around it. -/
 inductive Step (G : Guards) : State → State → Prop
@@ -242,7 +268,36 @@ inductive Step (G : Guards) : State → State → Prop
   | request {s : State} :
       Step G s { s with n := s.n + 1, acts := upd s.acts s.n .running, q := upd s.q s.n true }
   | refuse {s : State} (j : Nat) : s.q j = true →
+      (G.resume = true → s.rowT = false ∧ ¬((s.status = .deleting ∨ s.status = .deleted) ∧ s.resv = some j)) →
       Step G s { s with q := upd s.q j false, acts := upd s.acts j .failure }
+  /- A re-run (3.73.5, `ResumeAsync`), before the check: a move on record on the target is
+  finished (`FinishAsync`: the original deleted, best effort, and the action Success); a move whose
+  database was deleted, its reservation still there, is put back from Routed (the copy deleted, the
+  route cleared, the reservation given back), or, when that fails, a push asks for a hand. -/
+  | resumeFinish {s : State} (j : Nat) (ok : Bool) : G.resume = true → s.q j = true →
+      s.rowT = true →
+      Step G s { s with
+        q := upd s.q j false
+        acts := upd s.acts j .success
+        src := if ok then .none else s.src }
+  | resumeDeleted {s : State} (j : Nat) : G.resume = true → s.q j = true → s.rowT = false →
+      (s.status = .deleting ∨ s.status = .deleted) → s.resv = some j →
+      Step G s { s with
+        q := upd s.q j false
+        acts := upd s.acts j .failure
+        cp := .none
+        route := .none
+        resv := none
+        usedT := s.usedT - 1 }
+  | resumeDeletedFail {s : State} (j : Nat) (copyGone routeGone : Bool) : G.resume = true →
+      s.q j = true → s.rowT = false → (s.status = .deleting ∨ s.status = .deleted) →
+      s.resv = some j →
+      Step G s { s with
+        q := upd s.q j false
+        acts := upd s.acts j .failure
+        cp := if copyGone then .none else s.cp
+        route := if copyGone ∧ routeGone then .none else s.route
+        hand := true }
   | start {s : State} (j : Nat) : s.q j = true → s.status = .active →
       (∀ k, k < s.n → k ≠ j → s.acts k ≠ .running) → s.rowT = false →
       (s.recCls = .enc → s.ready = true) → (∀ k, s.resv = some k → k = j ∨ s.acts k ≠ .running) →
@@ -289,11 +344,16 @@ inductive Step (G : Guards) : State → State → Prop
       Step G s (s.toPb x)
   | routeOk {s : State} (x : Body) : s.run = some x → x.pc = .route →
       Step G s { s with route := .tgt, run := some { x with pc := .record, stage := .routed } }
-  /- `SetRoute` done, `SetEndpointRoutes` fails: in the code the stage is still Recovering, so the
-  put-back runs; routed early, the job ends as a half-finished move. -/
+  /- `SetRoute` done, `SetEndpointRoutes` fails: before 3.73.5 the stage was still Recovering, so
+  the put-back ran; routed early, the job ends as a half-finished move, and its push asks for a
+  hand. -/
   | routeHalf {s : State} (x : Body) : s.run = some x → x.pc = .route →
-      Step G s (if G.routedEarly then ({ s with route := .tgt }).endRun x .failure
+      Step G s (if G.routedEarly then ({ s with route := .tgt, hand := true }).endRun x .failure
         else { s with route := .tgt, run := some { x with pc := .pbRead } })
+  /- The route writes fail with nothing written: before 3.73.5 a put-back; routed early, a
+  half-finished move. -/
+  | routeFail {s : State} (x : Body) : s.run = some x → x.pc = .route →
+      Step G s (if G.routedEarly then ({ s with hand := true }).endRun x .failure else s.toPb x)
   | record {s : State} (x : Body) : s.run = some x → x.pc = .record → s.status = .maintenance →
       Step G s { s with
           status := .active
@@ -308,7 +368,7 @@ inductive Step (G : Guards) : State → State → Prop
       s.status ≠ .maintenance → s.status ≠ .deleting → s.status ≠ .deleted →
       Step G s (s.endRun x .failure)
   | recordFail {s : State} (x : Body) : s.run = some x → x.pc = .record →
-      Step G s (s.endRun x .failure)
+      Step G s ({ s with hand := true }.endRun x .failure)
   | delOrigOk {s : State} (x : Body) : s.run = some x → x.pc = .delOrig →
       Step G s { s with src := .none, run := some { x with pc := .finish } }
   | delOrigFail {s : State} (x : Body) : s.run = some x → x.pc = .delOrig →
@@ -316,7 +376,7 @@ inductive Step (G : Guards) : State → State → Prop
   | finish {s : State} (x : Body) : s.run = some x → x.pc = .finish →
       Step G s (s.endRun x .success)
   | finishFail {s : State} (x : Body) : s.run = some x → x.pc = .finish →
-      Step G s (s.endRun x .failure)
+      Step G s ({ s with hand := true }.endRun x .failure)
   /- The put-back. -/
   | pbRead {s : State} (x : Body) : s.run = some x → x.pc = .pbRead →
       Step G s { s with
@@ -343,11 +403,11 @@ inductive Step (G : Guards) : State → State → Prop
   | pbFail {s : State} (x : Body) : s.run = some x →
       (x.pc = .pbCopy ∨ x.pc = .pbWake ∨ x.pc = .pbRoute ∨ x.pc = .pbClear ∨ x.pc = .pbRelease ∨
         x.pc = .pbStatus) →
-      Step G s ({ s with status := s.backStatus x .error }.endRun x .failure)
+      Step G s ({ s with status := s.backStatus x .error, hand := true }.endRun x .failure)
   /- Around the move. -/
   | delReq {s : State} : s.status ≠ .deleting → s.status ≠ .deleted →
       Step G s { s with status := .deleting }
-  | delJob {s : State} : s.status = .deleting → Step G s s.delJob
+  | delJob {s : State} (ok : Bool) : s.status = .deleting → Step G s (s.dropCopy G ok).delJob
   | flip {s : State} : Step G s { s with ready := !s.ready }
   | write {s : State} : s.route = .tgt → s.cp = .ready → Step G s { s with served := true }
 
@@ -358,6 +418,61 @@ inductive Reachable (G : Guards) (c : Cls) (ready : Bool) : State → Prop
   | step {s t : State} : Reachable G c ready s → Step G s t → Reachable G c ready t
 
 
+/-- The deletion job's parts keep the queue, the actions and a push asked for; giving back a
+reservation is the only change to it. -/
+theorem freeRow_more (s : State) : s.freeRow.q = s.q ∧ s.freeRow.acts = s.acts ∧
+    s.freeRow.hand = s.hand ∧ s.freeRow.resv = s.resv := by
+  unfold State.freeRow; split <;> (try split) <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Giving back reservations keeps the queue, the actions and a push asked for. -/
+theorem releaseAll_more (s : State) : s.releaseAll.q = s.q ∧ s.releaseAll.acts = s.acts ∧
+    s.releaseAll.hand = s.hand := by
+  unfold State.releaseAll; split <;> (try split) <;> exact ⟨rfl, rfl, rfl⟩
+
+/-- Deleting the cluster on record keeps the queue, the actions, a push asked for and the
+reservation. -/
+theorem dropRow_more (s : State) : s.dropRow.q = s.q ∧ s.dropRow.acts = s.acts ∧
+    s.dropRow.hand = s.hand ∧ s.dropRow.resv = s.resv := by
+  unfold State.dropRow; split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The deletion job keeps a push asked for, the queue and the actions. -/
+theorem delJob_more (s : State) :
+    s.delJob.hand = s.hand ∧ s.delJob.q = s.q ∧ s.delJob.acts = s.acts := by
+  have a := freeRow_more s
+  have b := releaseAll_more s.freeRow
+  have c := dropRow_more s.freeRow.releaseAll
+  exact ⟨c.2.2.1.trans (b.2.2.trans a.2.2.1), c.1.trans (b.1.trans a.1),
+    c.2.1.trans (b.2.1.trans a.2.1)⟩
+
+/-- The deletion job gives back the reservation of a move that no longer runs. -/
+theorem delJob_resvEnded (s : State) (k : Nat) (hv : s.resv = some k) (ha : s.acts k ≠ .running) :
+    s.delJob.resv = none := by
+  have a := freeRow_more s
+  have c := dropRow_more s.freeRow.releaseAll
+  show s.freeRow.releaseAll.dropRow.resv = none
+  rw [c.2.2.2]
+  unfold State.releaseAll
+  rw [a.2.2.2, hv]
+  simp [a.2.1, ha]
+
+/-- The deletion job's first part keeps everything but the copy and a push asked for. -/
+theorem dropCopy_fields (G : Guards) (ok : Bool) (s : State) :
+    (s.dropCopy G ok).acts = s.acts ∧ (s.dropCopy G ok).q = s.q ∧ (s.dropCopy G ok).run = s.run ∧
+      (s.dropCopy G ok).rowT = s.rowT ∧ (s.dropCopy G ok).resv = s.resv ∧
+      (s.hand = true → (s.dropCopy G ok).hand = true) := by
+  unfold State.dropCopy
+  split
+  · split
+    · cases ok
+      · exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+      · exact ⟨rfl, rfl, rfl, rfl, rfl, id⟩
+    · exact ⟨rfl, rfl, rfl, rfl, rfl, id⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, id⟩
+
+/-- The deletion job keeps the queue. -/
+theorem dropDel_q (G : Guards) (ok : Bool) (s : State) : (s.dropCopy G ok).delJob.q = s.q :=
+  (delJob_more _).2.1.trans (dropCopy_fields G ok s).2.1
+
 /-! ## Where the code breaks a rule -/
 
 /-- The states a state leads to. -/
@@ -366,21 +481,25 @@ inductive After (G : Guards) (s : State) : State → Prop
   | step {t u : State} : After G s t → Step G t u → After G s u
 
 /-- A deleted database with no run stays as it is: no step starts a run on it, and no step
-touches its copy, its reservation, its counters or its route. -/
+touches its copy, its reservation, its counters or its route; before 3.73.5, or with no
+reservation left for a re-run to find. -/
 theorem deleted_step {G : Guards} {s t : State} (h : s.status = .deleted) (hr : s.run = none)
+    (hG : G.resume = false ∨ s.resv = none)
     (hst : Step G s t) : t.status = .deleted ∧ t.run = none ∧ t.resv = s.resv ∧ t.cp = s.cp ∧
       t.usedT = s.usedT ∧ t.route = s.route := by
-  cases hst <;> simp_all
+  rcases hG with hG | hG <;> cases hst <;> simp_all
 
-/-- **A deleted database with no run stays as it is, for good.** -/
+/-- **A deleted database with no run stays as it is, for good** (before 3.73.5, or with no
+reservation left). -/
 theorem deleted_staysAsIs {G : Guards} {s t : State} (h : s.status = .deleted) (hr : s.run = none)
+    (hG : G.resume = false ∨ s.resv = none)
     (ha : After G s t) : t.status = .deleted ∧ t.run = none ∧ t.resv = s.resv ∧ t.cp = s.cp ∧
       t.usedT = s.usedT ∧ t.route = s.route := by
   induction ha with
   | refl => exact ⟨h, hr, rfl, rfl, rfl, rfl⟩
   | step _ hst ih =>
     obtain ⟨h1, h2, h3, h4, h5, h6⟩ := ih
-    obtain ⟨k1, k2, k3, k4, k5, k6⟩ := deleted_step h1 h2 hst
+    obtain ⟨k1, k2, k3, k4, k5, k6⟩ := deleted_step h1 h2 (hG.imp id (fun e => h3.trans e)) hst
     exact ⟨k1, k2, k3.trans h3, k4.trans h4, k5.trans h5, k6.trans h6⟩
 
 /-- No action but the first is Running after one request. -/
@@ -411,14 +530,14 @@ theorem encLost_before439 :
     (Step.record _ rfl rfl rfl))
     (Step.delOrigOk _ rfl rfl), rfl, rfl, rfl, rfl⟩
 
-/-- **Writes to the copy can be lost when the route moves half way (the code; timing only).**
-`SetRoute` points the edge at the copy, ready and promoted; `SetEndpointRoutes` fails. The stage
-is still Recovering, so the put-back runs: it deletes the copy, with every write a client made
-through the new route meanwhile, and wakes the original. Thirteen steps. Setting the stage to
-Routed as soon as `SetRoute` returns makes this a half-finished move instead, the copy kept
-(`copyKept_fixed`). -/
-theorem servedCopyDeleted_byPutBack :
-    ∃ s, Reachable code .plain true s ∧ s.served = true ∧ s.cp = .none ∧
+/-- **Before 3.73.5 (#446): writes to the copy could be lost when the route moved half way
+(timing only).** `SetRoute` points the edge at the copy, ready and promoted; `SetEndpointRoutes`
+fails. The stage is still Recovering, so the put-back runs: it deletes the copy, with every write
+a client made through the new route meanwhile, and wakes the original. Thirteen steps. Since
+3.73.5 the stage is Routed before the route is written, so this is a half-finished move, the
+copy kept (`copyKept`). -/
+theorem servedCopyDeleted_before446 :
+    ∃ s, Reachable before446 .plain true s ∧ s.served = true ∧ s.cp = .none ∧
       s.status = .maintenance := by
   refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
     (.step .init
@@ -436,10 +555,11 @@ theorem servedCopyDeleted_byPutBack :
     (Step.pbRead _ rfl rfl))
     (Step.pbCopy _ rfl rfl), rfl, rfl, rfl⟩
 
-/-- **A restart mid-move leaves the database down (by design; timing only).** The job is cut off
-after the original was hibernated; Hangfire runs it again, its check finds the database under
-maintenance and refuses, and the move ends failed: no route, the original asleep, no job coming.
-The push asks for a hand. Eight steps. -/
+/-- **A restart mid-move leaves the database down (by design, also in 3.73.5; timing only).** The
+job is cut off after the original was hibernated; Hangfire runs it again, it is neither on record
+on the target nor deleted, so its check finds the database under maintenance and refuses, and the
+move ends failed: no route, the original asleep, no job coming. The push asks for a hand. Eight
+steps. -/
 theorem cutOff_leavesDown :
     ∃ s, Reachable code .plain true s ∧ s.status = .maintenance ∧ s.route = .none ∧
       s.src = .hibernated ∧ s.run = none ∧ (∀ j, s.q j = false) ∧ s.acts 0 = .failure := by
@@ -451,18 +571,19 @@ theorem cutOff_leavesDown :
     (Step.archiveOk _ rfl rfl))
     (Step.hibOk _ rfl rfl (by decide)))
     (Step.cut _ rfl))
-    (Step.refuse 0 rfl), rfl, rfl, rfl, rfl, ?_, rfl⟩
+    (Step.refuse 0 rfl (fun _ => by decide)), rfl, rfl, rfl, rfl, ?_, rfl⟩
   intro j; by_cases h : j = 0 <;> simp [upd, h, init, State.goto]
 
-/-- **A copy can outlive its database with nothing booked for it (the code; timing only).** A
-restart after the copy was deployed, the run again refused, then a deletion (dunning deletes
-under maintenance too): the deletion job frees the source, gives back the target's reservation
-(its action no longer runs) and deletes the cluster on the server on record, the source. The copy
-keeps running on the target, booked nowhere, and nothing removes it (`deleted_staysAsIs`). Eleven
-steps. -/
-theorem orphanCopy_afterDeletion :
-    ∃ s, Reachable code .plain true s ∧ s.status = .deleted ∧ s.cp = .recovering ∧
-      s.usedT = 0 ∧ s.resv = none ∧ s.run = none := by
+/-- **Before 3.73.5 (#446): a copy could outlive its database with nothing booked for it (timing
+only).** A restart after the copy was deployed, the run again refused, then a deletion (dunning
+deletes under maintenance too): the deletion job frees the source, gives back the target's
+reservation (its action no longer runs) and deletes the cluster on the server on record, the
+source. The copy keeps running on the target, booked nowhere, no push asks for a hand, and
+nothing removes it (`deleted_staysAsIs`). Eleven steps. Since 3.73.5 the deletion job deletes the
+copy (`delJob_clears`). -/
+theorem orphanCopy_afterDeletion_before446 :
+    ∃ s, Reachable before446 .plain true s ∧ s.status = .deleted ∧ s.cp = .recovering ∧
+      s.usedT = 0 ∧ s.resv = none ∧ s.run = none ∧ s.hand = false := by
   refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step .init
     Step.request)
     (Step.start 0 rfl rfl (first_only rfl) rfl (fun h => by cases h) (fun _ h => by cases h)))
@@ -472,18 +593,19 @@ theorem orphanCopy_afterDeletion :
     (Step.hibOk _ rfl rfl (by decide)))
     (Step.deployOk _ rfl rfl))
     (Step.cut _ rfl))
-    (Step.refuse 0 rfl))
+    (Step.refuse 0 rfl (fun h => by cases h)))
     (Step.delReq (by decide) (by decide)))
-    (Step.delJob rfl), rfl, rfl, rfl, rfl, rfl⟩
+    (Step.delJob true rfl), rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- **The same with the deletion first: the copy and its reservation stay for good (the code;
-timing only).** Cut off after the deploy, the database deleted while the move's action still
+/-- **Before 3.73.5 (#446): with the deletion first, the copy and its reservation stayed for good
+(timing only).** Cut off after the deploy, the database deleted while the move's action still
 runs (its reservation is the move's to give back), then the job's re-run refused: the copy runs
-on the target and the target's share stays booked for a deleted database, for good
-(`deleted_staysAsIs`). Eleven steps. -/
-theorem reservationKept_afterDeletion :
-    ∃ s, Reachable code .plain true s ∧ s.status = .deleted ∧ s.cp = .recovering ∧
-      s.usedT = 1 ∧ s.resv = some 0 ∧ s.run = none := by
+on the target and the target's share stays booked for a deleted database, no push asks for a
+hand, for good (`deleted_staysAsIs`). Eleven steps. Since 3.73.5 the re-run takes the copy and
+the reservation away (`rerun_deletedClears`). -/
+theorem reservationKept_afterDeletion_before446 :
+    ∃ s, Reachable before446 .plain true s ∧ s.status = .deleted ∧ s.cp = .recovering ∧
+      s.usedT = 1 ∧ s.resv = some 0 ∧ s.run = none ∧ (∀ j, s.q j = false) ∧ s.hand = false := by
   refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step .init
     Step.request)
     (Step.start 0 rfl rfl (first_only rfl) rfl (fun h => by cases h) (fun _ h => by cases h)))
@@ -494,12 +616,14 @@ theorem reservationKept_afterDeletion :
     (Step.deployOk _ rfl rfl))
     (Step.cut _ rfl))
     (Step.delReq (by decide) (by decide)))
-    (Step.delJob rfl))
-    (Step.refuse 0 rfl), rfl, rfl, rfl, rfl, rfl⟩
+    (Step.delJob true rfl))
+    (Step.refuse 0 rfl (fun h => by cases h)), rfl, rfl, rfl, rfl, rfl, ?_, rfl⟩
+  intro j; by_cases h : j = 0 <;> simp [upd, h, init, State.goto, dropDel_q]
 
-/-- **A put-back can route a deleted database (the code; timing only).** The put-back reads the
-database as not deleted; a deletion lands; the put-back then routes the database to the source
-again. The route points at a deleted database, for good. Thirteen steps. -/
+/-- **A put-back can route a deleted database (also in 3.73.5; timing only).** The put-back reads
+the database as not deleted; a deletion lands; the put-back then routes the database to the
+source again. The route points at a deleted database, for good (`deleted_staysAsIs`: no
+reservation is left). Thirteen steps. -/
 theorem routeToDeleted :
     ∃ s, Reachable code .plain true s ∧ s.status = .deleted ∧ s.route = .src ∧ s.run = none := by
   refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
@@ -510,13 +634,96 @@ theorem routeToDeleted :
     (Step.clearFail _ true rfl rfl))
     (Step.pbRead _ rfl rfl))
     (Step.delReq (by decide) (by decide)))
-    (Step.delJob rfl))
+    (Step.delJob true rfl))
     (Step.pbCopy _ rfl rfl))
     (Step.pbWake _ rfl rfl (by decide)))
     (Step.pbRoute _ rfl rfl))
     (Step.pbClear _ rfl rfl))
     (Step.pbRelease _ rfl rfl))
     (Step.pbStatus _ rfl rfl), rfl, rfl, rfl⟩
+
+/-- **Before 3.73.5 (#446): a restart between the record and the original's deletion left the
+original for good (timing only).** The move is recorded on the target; the job is cut off before
+it deletes the original; the re-run's check refuses (the database is on the target already), so
+the action ends Failure though the move happened, and the original stays hibernated on the source
+with nothing to delete it. Thirteen steps. Since 3.73.5 the re-run finishes the move
+(`rerun_recordedFinishes`). -/
+theorem originalKept_afterRestart_before446 :
+    ∃ s, Reachable before446 .plain true s ∧ s.rowT = true ∧ s.src = .hibernated ∧
+      s.acts 0 = .failure ∧ s.run = none ∧ (∀ j, s.q j = false) := by
+  refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
+    (.step .init
+    Step.request)
+    (Step.start 0 rfl rfl (first_only rfl) rfl (fun h => by cases h) (fun _ h => by cases h)))
+    (Step.stopOk _ rfl rfl rfl))
+    (Step.clearOk _ rfl rfl))
+    (Step.archiveOk _ rfl rfl))
+    (Step.hibOk _ rfl rfl (by decide)))
+    (Step.deployOk _ rfl rfl))
+    (Step.verifyOk _ rfl rfl rfl (fun _ => rfl)))
+    (Step.stillOk _ rfl rfl rfl))
+    (Step.routeOk _ rfl rfl))
+    (Step.record _ rfl rfl rfl))
+    (Step.cut _ rfl))
+    (Step.refuse 0 rfl (fun h => by cases h)), rfl, rfl, rfl, rfl, ?_⟩
+  intro j; by_cases h : j = 0 <;> simp [upd, h, init, State.goto]
+
+/-- **A deletion that completes while the route is written can leave the copy, its reservation and
+a route to it, with a push that asks for the wrong hand (3.73.5; timing only).** The run is at
+Routed; the deletion is asked for and its job runs (a running move's copy and reservation are the
+move's); `SetRoute` points the edge at the copy and `SetEndpointRoutes` fails three times. The
+catch reads the status the run loaded before the deletion, so this is "Move half-finished", whose
+hand fix finishes the move on the target, not a put-back: the copy runs, booked, routed to, for a
+deleted database. Twelve steps. -/
+theorem halfFinished_afterDeletion :
+    ∃ s, Reachable code .plain true s ∧ s.status = .deleted ∧ s.cp = .ready ∧
+      s.route = .tgt ∧ s.resv = some 0 ∧ s.acts 0 = .failure ∧ s.run = none ∧ s.hand = true := by
+  refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
+    .init
+    Step.request)
+    (Step.start 0 rfl rfl (first_only rfl) rfl (fun h => by cases h) (fun _ h => by cases h)))
+    (Step.stopOk _ rfl rfl rfl))
+    (Step.clearOk _ rfl rfl))
+    (Step.archiveOk _ rfl rfl))
+    (Step.hibOk _ rfl rfl (by decide)))
+    (Step.deployOk _ rfl rfl))
+    (Step.verifyOk _ rfl rfl rfl (fun _ => rfl)))
+    (Step.stillOk _ rfl rfl rfl))
+    (Step.delReq (by decide) (by decide)))
+    (Step.delJob true rfl))
+    (Step.routeHalf _ rfl rfl), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **Before 3.73.5 (#446), the same deletion during the route writes was cleaned up.** The run
+at Recovering, the deletion asked for and its job run, then the route writes fail with nothing
+written: the stage is not yet Routed, so the put-back runs, finds the database deleted, deletes the
+copy and gives back the reservation, with no push. Nineteen steps. In 3.73.5 the same timing is
+"Move half-finished", the copy and the reservation kept (`halfFinished_afterDeletion`): for this
+timing, 3.73.5 leaves more behind than 3.73.4 did. -/
+theorem deletedDuringRoute_cleared_before446 :
+    ∃ s, Reachable before446 .plain true s ∧ s.status = .deleted ∧ s.cp = .none ∧
+      s.route = .none ∧ s.resv = none ∧ s.acts 0 = .failure ∧ s.run = none ∧ s.hand = false := by
+  refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
+    (.step (.step (.step (.step (.step (.step (.step
+    .init
+    Step.request)
+    (Step.start 0 rfl rfl (first_only rfl) rfl (fun h => by cases h) (fun _ h => by cases h)))
+    (Step.stopOk _ rfl rfl rfl))
+    (Step.clearOk _ rfl rfl))
+    (Step.archiveOk _ rfl rfl))
+    (Step.hibOk _ rfl rfl (by decide)))
+    (Step.deployOk _ rfl rfl))
+    (Step.verifyOk _ rfl rfl rfl (fun _ => rfl)))
+    (Step.stillOk _ rfl rfl rfl))
+    (Step.delReq (by decide) (by decide)))
+    (Step.delJob true rfl))
+    (Step.routeFail _ rfl rfl))
+    (Step.pbRead _ rfl rfl))
+    (Step.pbCopy _ rfl rfl))
+    (Step.pbWake _ rfl rfl (by decide)))
+    (Step.pbRoute _ rfl rfl))
+    (Step.pbClear _ rfl rfl))
+    (Step.pbRelease _ rfl rfl))
+    (Step.pbStatus _ rfl rfl), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 
 /-! ## The rules -/
@@ -665,6 +872,69 @@ macro "sv_rest" : tactic => `(tactic| (intros <;> (try simp_all [CapExact, EncKe
   (try subst_vars) <;> (try simp_all [CapExact, EncKept, Sit, PB, State.goto, State.toPb, State.endRun, State.release, State.delJob, State.freeRow, State.releaseAll, State.dropRow, State.backStatus, upd, moved, forNode, Stage.rank]) <;> (try (repeat' split)) <;>
   (try simp_all [CapExact, EncKept, Sit, PB, State.goto, State.toPb, State.endRun, State.release, State.delJob, State.freeRow, State.releaseAll, State.dropRow, State.backStatus, upd, moved, forNode, Stage.rank])))
 
+/-- A run's reservation, if any, is its own. -/
+theorem resv_of_sit {G : Guards} {s : State} {x : Body} (h : Sit G s x) :
+    ∀ k, s.resv = some k → k = x.act := by
+  intro k hk
+  unfold Sit at h
+  have h2 := h.2
+  cases hpc : x.pc <;> rw [hpc] at h2 <;> (try unfold PB at h2) <;> simp_all
+
+/-- Deleting a move's leftover copy changes no status. -/
+theorem dropCopy_status (G : Guards) (ok : Bool) (s : State) : (s.dropCopy G ok).status = s.status := by
+  unfold State.dropCopy; split <;> (try split) <;> (try split) <;> rfl
+
+/-- Deleting a move's leftover copy changes no record of the class. -/
+theorem dropCopy_recCls (G : Guards) (ok : Bool) (s : State) : (s.dropCopy G ok).recCls = s.recCls := by
+  unfold State.dropCopy; split <;> (try split) <;> (try split) <;> rfl
+
+/-- The deletion job's first part, deleting an ended move's copy, keeps the invariant: it runs
+only when no run is under way (a run's reservation is its own, and its action runs). -/
+theorem Inv.dropCopy {G : Guards} {c : Cls} {s : State} (ok : Bool) (hI : Inv G c s)
+    (h1 : s.status = .deleting) : Inv G c (s.dropCopy G ok) := by
+  unfold State.dropCopy
+  split
+  · rename_i k hk
+    split
+    · rename_i hc
+      have hrun : s.run = none := by
+        cases hr : s.run with
+        | none => rfl
+        | some x =>
+          have e := resv_of_sit (hI.sit x hr) k hk
+          have ha : s.acts k = .running := by rw [e]; exact (hI.runAct x hr).2.1
+          exact absurd ha hc.2.1
+      cases ok <;> (try simp only [Bool.false_eq_true, ↓reduceIte])
+      · exact ⟨hI.runAct, hI.queued, hI.cap, hI.held, hI.noErr, hI.idle, hI.moved, hI.oldKept,
+          hI.recInit, hI.tgtBooked, hI.enc, hI.early, hI.served, hI.sit⟩
+      · refine ⟨hI.runAct, hI.queued, hI.cap, hI.held, hI.noErr, ?_, ?_, hI.oldKept, hI.recInit,
+          ?_, ?_, ?_, ?_, ?_⟩
+        · intro h; exact absurd (h.symm.trans h1) (by intro e; cases e)
+        · intro h; rw [hc.2.2] at h; cases h
+        · intro _ h; exact absurd rfl h
+        · intro _ _ h; exact absurd rfl h
+        · intro _ _; exact .inr (.inl h1)
+        · intro _ _; exact .inr (.inl h1)
+        · intro x hx
+          have : s.run = some x := hx
+          rw [hrun] at this; cases this
+    · exact hI
+  · exact hI
+
+set_option maxHeartbeats 0 in
+/-- The deletion job keeps the invariant. -/
+theorem Inv.delJob0 {G : Guards} {c : Cls} {s : State} (hI : Inv G c s)
+    (h1 : s.status = .deleting) : Inv G c s.delJob := by
+  have ⟨hra, hq, hcap, hheld, hnoe, hidle, hmov, hold, hrec, htb, henc, hearly, hserv, hsit⟩ := hI
+  clear hI
+  unfold CapExact at hcap
+  constructor
+  case sit =>
+    intro y hy
+    have hy' : s.run = some y := (delJob_fields s).1 ▸ hy
+    exact sit_delJob (hsit y hy') (hra y hy').2.1
+  all_goals sv_rest
+
 set_option maxHeartbeats 0 in
 /-- Each step keeps the invariant. -/
 theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : Step G s t) :
@@ -749,6 +1019,12 @@ theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : St
     simp only [Sit, hpc] at hs
     sv_auto
   | routeHalf x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
+    simp only [Sit, hpc] at hs
+    rcases Bool.eq_false_or_eq_true G.routedEarly with hG | hG <;>
+      simp only [hG, Bool.false_eq_true, ↓reduceIte] <;> sv_auto
+  | routeFail x hx hpc =>
     have hs := hsit x hx; have ha := hra x hx
     have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
     simp only [Sit, hpc] at hs
@@ -947,7 +1223,7 @@ theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : St
       · simp only [upd, e, ↓reduceIte] at hj ⊢
         exact ⟨by have := (hq j hj).1; omega, (hq j hj).2⟩
     all_goals sv_rest
-  | refuse j hj =>
+  | refuse j hj _ =>
     constructor
     case runAct =>
       intro y hy
@@ -956,13 +1232,71 @@ theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : St
       exact ⟨h.1, by simp [upd, hne, h.2.1], by simp [upd, hne, h.2.2]⟩
     all_goals sv_rest
   | delReq h1 h2 => sv_auto
-  | delJob h1 =>
+  | delJob ok h1 =>
+    exact Inv.delJob0 (Inv.dropCopy ok ⟨hra, hq, hcap, hheld, hnoe, hidle, hmov, hold, hrec, htb,
+      henc, hearly, hserv, hsit⟩ h1) (by rw [dropCopy_status]; exact h1)
+  | resumeFinish j ok _ hj hrow =>
+    have hne : ∀ y, s.run = some y → y.act ≠ j := fun y hy e => by
+      have h := (hra y hy).2.2; rw [e, hj] at h; cases h
     constructor
+    case runAct =>
+      intro y hy
+      have h := hra y hy
+      exact ⟨h.1, by simp [upd, hne y hy, h.2.1], by simp [upd, hne y hy, h.2.2]⟩
+    case queued =>
+      intro k hk
+      change upd s.q j false k = true at hk
+      by_cases e : k = j
+      · subst e; simp [upd] at hk
+      · simp only [upd, e, ↓reduceIte] at hk
+        show k < s.n ∧ upd s.acts j .success k = .running
+        simp only [upd, e, ↓reduceIte]; exact hq k hk
     case sit =>
       intro y hy
-      have hy' : s.run = some y := (delJob_fields s).1 ▸ hy
-      exact sit_delJob (hsit y hy') (hra y hy').2.1
-    all_goals sv_rest
+      have hs := hsit y hy
+      unfold Sit at hs ⊢
+      refine ⟨hs.1, ?_⟩
+      have h := hs.2
+      cases hpc : y.pc <;> rw [hpc] at h <;> first
+        | exact h
+        | (exfalso; simp_all [PB])
+    all_goals cases ok <;> sv_rest
+  | resumeDeleted j _ hj hrow hd hres =>
+    have hrun : s.run = none := by
+      cases hr : s.run with
+      | none => rfl
+      | some y =>
+        have e := resv_of_sit (hsit y hr) j hres
+        have h := (hra y hr).2.2
+        rw [← e, hj] at h; cases h
+    constructor
+    case queued =>
+      intro k hk
+      change upd s.q j false k = true at hk
+      by_cases e : k = j
+      · subst e; simp [upd] at hk
+      · simp only [upd, e, ↓reduceIte] at hk
+        show k < s.n ∧ upd s.acts j .failure k = .running
+        simp only [upd, e, ↓reduceIte]; exact hq k hk
+    all_goals rcases hd with hd | hd <;> sv_rest
+  | resumeDeletedFail j cg rg _ hj hrow hd hres =>
+    have hrun : s.run = none := by
+      cases hr : s.run with
+      | none => rfl
+      | some y =>
+        have e := resv_of_sit (hsit y hr) j hres
+        have h := (hra y hr).2.2
+        rw [← e, hj] at h; cases h
+    constructor
+    case queued =>
+      intro k hk
+      change upd s.q j false k = true at hk
+      by_cases e : k = j
+      · subst e; simp [upd] at hk
+      · simp only [upd, e, ↓reduceIte] at hk
+        show k < s.n ∧ upd s.acts j .failure k = .running
+        simp only [upd, e, ↓reduceIte]; exact hq k hk
+    all_goals rcases hd with hd | hd <;> cases cg <;> cases rg <;> sv_rest
   | flip => sv_auto
   | write h1 h2 =>
     constructor
@@ -993,6 +1327,50 @@ theorem held_of_live {G : Guards} {c : Cls} {s : State} (hI : Inv G c s) (hd : s
   cases hx : s.held
   · exact absurd (hI.held hx) hd
   · rfl
+
+/-- The deletion job, its first part included, keeps the actions, the queue, the run and the
+record's server, ends Deleted, and keeps a push asked for. -/
+theorem dropDel_keeps (G : Guards) (ok : Bool) (s : State) :
+    (s.dropCopy G ok).delJob.acts = s.acts ∧ (s.dropCopy G ok).delJob.q = s.q ∧
+      (s.dropCopy G ok).delJob.run = s.run ∧ (s.dropCopy G ok).delJob.rowT = s.rowT ∧
+      (s.dropCopy G ok).delJob.status = .deleted ∧
+      (s.hand = true → (s.dropCopy G ok).delJob.hand = true) := by
+  have d := dropCopy_fields G ok s
+  have m := delJob_more (s.dropCopy G ok)
+  have f := delJob_fields (s.dropCopy G ok)
+  exact ⟨m.2.2.trans d.1, m.2.1.trans d.2.1, f.1.trans d.2.2.1, f.2.1.trans d.2.2.2.1,
+    f.2.2.2.2.2.1, fun h => m.1.trans (d.2.2.2.2.2 h)⟩
+
+/-- With no reservation, the deletion job leaves none, and on the source keeps the copy. -/
+theorem dropDel_none (G : Guards) (ok : Bool) (s : State) (hv : s.resv = none) :
+    (s.dropCopy G ok).delJob.resv = none ∧ (s.rowT = false → (s.dropCopy G ok).delJob.cp = s.cp) := by
+  have e : s.dropCopy G ok = s := by simp [State.dropCopy, hv]
+  rw [e]
+  exact ⟨(delJob_fields s).2.2.2.2.2.2.2.1 hv, (delJob_fields s).2.2.2.2.1⟩
+
+/-- A running move's reservation, and its copy on the target, are the move's: the deletion job
+keeps them. -/
+theorem dropDel_running (G : Guards) (ok : Bool) (s : State) (k : Nat) (hv : s.resv = some k)
+    (ha : s.acts k = .running) :
+    (s.dropCopy G ok).delJob.resv = some k ∧ (s.rowT = false → (s.dropCopy G ok).delJob.cp = s.cp) := by
+  have e : s.dropCopy G ok = s := by simp [State.dropCopy, hv, ha]
+  rw [e]
+  exact ⟨(delJob_fields s).2.2.2.2.2.2.2.2 k hv ha, (delJob_fields s).2.2.2.2.1⟩
+
+/-- An ended move's reservation goes, and its copy with it, or a push asks for a hand (3.73.5). -/
+theorem dropDel_ended (ok : Bool) (s : State) (k : Nat) (hv : s.resv = some k)
+    (ha : s.acts k ≠ .running) (hrow : s.rowT = false) :
+    (s.dropCopy code ok).delJob.resv = none ∧ (ok = true → (s.dropCopy code ok).delJob.cp = .none) ∧
+      (ok = false → (s.dropCopy code ok).delJob.hand = true) := by
+  cases ok
+  · have e : s.dropCopy code false = { s with hand := true } := by
+      simp [State.dropCopy, hv, ha, hrow, code]
+    rw [e]
+    exact ⟨delJob_resvEnded _ k hv ha, fun h => Bool.noConfusion h, fun _ => (delJob_more _).1⟩
+  · have e : s.dropCopy code true = { s with cp := .none } := by
+      simp [State.dropCopy, hv, ha, hrow, code]
+    rw [e]
+    exact ⟨delJob_resvEnded _ k hv ha, fun _ => (delJob_fields _).2.2.2.2.1 hrow, fun h => Bool.noConfusion h⟩
 
 /-! ## The rules that hold -/
 
@@ -1058,11 +1436,11 @@ theorem oldKept_invariant {G : Guards} {c : Cls} {r : Bool} {s : State}
     · rfl
   exact ⟨hr, hI.moved hr hd⟩
 
-/-- **The copy is kept once it may hold data, with the stage Routed as soon as the route
-moves.** Until a deletion, a copy that is on record, routed to, or has taken writes is ready: no
-put-back deletes it. (The code sets Routed only after `SetEndpointRoutes`; see
-`servedCopyDeleted_byPutBack`.) -/
-theorem copyKept_fixed {c : Cls} {r : Bool} {s : State} (h : Reachable fixed c r s) :
+/-- **The copy is kept once it may hold data (3.73.5).** Until a deletion, a copy that is on
+record, routed to, or has taken writes is ready: no put-back deletes it, because the stage is
+Routed before the route is written. (Before 3.73.5 Routed came after `SetEndpointRoutes`; see
+`servedCopyDeleted_before446`.) -/
+theorem copyKept {c : Cls} {r : Bool} {s : State} (h : Reachable code c r s) :
     CopyKept s := by
   have hI := inv_reachable h
   intro ⟨hd1, hd2⟩ hc
@@ -1096,7 +1474,7 @@ theorem encRec {G : Guards} {r : Bool} {s : State} (hk : G.keepEnc = true)
       unfold Sit at hp
       rw [hpc] at hp
       exact hI.enc hk ih (by rw [hp.2.2.2.2.2.1]; decide)
-    | delJob _ => exact ((delJob_fields _).2.2.1).trans ih
+    | delJob ok _ => exact ((delJob_fields _).2.2.1).trans ((dropCopy_recCls _ ok _).trans ih)
     | pbRelease x _ _ =>
       show (State.goto (State.release _ x) x _).recCls = _
       unfold State.goto State.release
@@ -1104,6 +1482,7 @@ theorem encRec {G : Guards} {r : Bool} {s : State} (hk : G.keepEnc = true)
       · split <;> exact ih
       · exact ih
     | routeHalf x _ _ => split <;> exact ih
+    | routeFail x _ _ => split <;> exact ih
     | _ => exact ih
 
 /-- **An encrypted database stays encrypted (since #439).** From a database on the encrypted
@@ -1171,5 +1550,469 @@ theorem recordMatches {G : Guards} {c : Cls} {r : Bool} {s : State} (h : Reachab
   · exact .inr rfl
   · exact absurd hst hd
   · exact absurd hst he
+
+/-! ## Re-runs and the deletion job (3.73.5) -/
+
+/-- **A re-run touches the original only when the record names the target, and then only deletes
+it (3.73.5).** A step that takes a queued job and changes the original on the source is a re-run
+of a move on record on the target: it deletes the original and changes nothing on the target
+(the copy, the route, the record, the status), whose copy is, unless the database was deleted,
+ready and routed to. -/
+theorem rerun_deletesOnlyOriginal {c : Cls} {r : Bool} {s t : State} (h : Reachable code c r s)
+    (hst : Step code s t) {j : Nat} (hj : s.q j = true) (hj' : t.q j = false)
+    (hsrc : t.src ≠ s.src) :
+    s.rowT = true ∧ t.src = .none ∧ t.rowT = true ∧ t.cp = s.cp ∧ t.route = s.route ∧
+      t.recCls = s.recCls ∧ t.status = s.status ∧
+      (s.status ≠ .deleted → s.cp = .ready ∧ s.route = .tgt) := by
+  have hI := inv_reachable h
+  have hm : s.rowT = true → s.status ≠ .deleted → s.cp = .ready ∧ s.route = .tgt := hI.moved
+  cases hst with
+  | resumeFinish k ok _ _ hrow =>
+    cases ok
+    · exact absurd rfl hsrc
+    · exact ⟨hrow, rfl, hrow, rfl, rfl, rfl, rfl, hm hrow⟩
+  | request =>
+    by_cases e : j = s.n
+    · subst e; simp [upd] at hj'
+    · simp [upd, e, hj] at hj'
+  | cut x _ =>
+    by_cases e : j = x.act
+    · subst e; simp [upd] at hj'
+    · simp [upd, e, hj] at hj'
+  | refuse => exact absurd rfl hsrc
+  | start => exact absurd rfl hsrc
+  | resumeDeleted => exact absurd rfl hsrc
+  | resumeDeletedFail => exact absurd rfl hsrc
+  | delJob ok _ =>
+    have : (State.delJob (s.dropCopy code ok)).q = s.q := by
+      unfold State.dropCopy State.delJob State.dropRow State.releaseAll State.freeRow
+      repeat' split
+      all_goals rfl
+    exact absurd (hj.symm.trans ((congrFun this j).symm.trans hj')) (by decide)
+  | pbRelease x _ _ =>
+    have e : ((s.release x).goto x .pbStatus).q = s.q := by
+      unfold State.goto State.release; split <;> (try split) <;> rfl
+    exact absurd (hj.symm.trans ((congrFun e j).symm.trans hj')) (by decide)
+  | _ => exact absurd (hj.symm.trans hj') (by decide)
+
+/-- **A re-run of a move on record on the target finishes it (3.73.5).** Its action ends Success:
+whatever step takes the queued job, the re-run is not refused. -/
+theorem rerun_recordedFinishes {c : Cls} {r : Bool} {s t : State} (h : Reachable code c r s)
+    (hst : Step code s t) {j : Nat} (hj : s.q j = true) (hj' : t.q j = false)
+    (hrow : s.rowT = true) : t.acts j = .success := by
+  have hI := inv_reachable h
+  cases hst with
+  | resumeFinish k ok _ hk _ =>
+    by_cases e : j = k
+    · subst e; simp [upd]
+    · simp [upd, e, hj] at hj'
+  | request =>
+    by_cases e : j = s.n
+    · subst e; simp [upd] at hj'
+    · simp [upd, e, hj] at hj'
+  | cut x _ =>
+    by_cases e : j = x.act
+    · subst e; simp [upd] at hj'
+    · simp [upd, e, hj] at hj'
+  | refuse k _ hg =>
+    have := (hg rfl).1; rw [hrow] at this; cases this
+  | start _ _ _ _ hr => rw [hrow] at hr; cases hr
+  | resumeDeleted _ _ _ hr => rw [hrow] at hr; cases hr
+  | resumeDeletedFail _ _ _ _ _ hr => rw [hrow] at hr; cases hr
+  | delJob ok _ =>
+    have : (State.delJob (s.dropCopy code ok)).q = s.q := by
+      unfold State.dropCopy State.delJob State.dropRow State.releaseAll State.freeRow
+      repeat' split
+      all_goals rfl
+    exact absurd (hj.symm.trans ((congrFun this j).symm.trans hj')) (by decide)
+  | pbRelease x _ _ =>
+    have e : ((s.release x).goto x .pbStatus).q = s.q := by
+      unfold State.goto State.release; split <;> (try split) <;> rfl
+    exact absurd (hj.symm.trans ((congrFun e j).symm.trans hj')) (by decide)
+  | _ => exact absurd (hj.symm.trans hj') (by decide)
+
+/-- **A re-run of a move whose database was deleted takes the copy, the route and the reservation
+away (3.73.5)**, or a push asks for a hand: whatever step takes the queued job while the
+database, on record on the source, is being deleted or deleted, with the move's reservation still
+there. -/
+theorem rerun_deletedClears {c : Cls} {r : Bool} {s t : State} (h : Reachable code c r s)
+    (hst : Step code s t) {j : Nat} (hj : s.q j = true) (hj' : t.q j = false)
+    (hrow : s.rowT = false) (hd : s.status = .deleting ∨ s.status = .deleted)
+    (hres : s.resv = some j) :
+    (t.cp = .none ∧ t.resv = none ∧ t.route = .none) ∨ t.hand = true := by
+  have hI := inv_reachable h
+  cases hst with
+  | resumeDeleted => exact .inl ⟨rfl, rfl, rfl⟩
+  | resumeDeletedFail => exact .inr rfl
+  | request =>
+    by_cases e : j = s.n
+    · subst e; simp [upd] at hj'
+    · simp [upd, e, hj] at hj'
+  | cut x _ =>
+    by_cases e : j = x.act
+    · subst e; simp [upd] at hj'
+    · simp [upd, e, hj] at hj'
+  | refuse k hk hg =>
+    by_cases e : j = k
+    · subst e; exact absurd ⟨hd, hres⟩ (hg rfl).2
+    · simp [upd, e, hj] at hj'
+  | start _ _ hs => rcases hd with hd | hd <;> rw [hd] at hs <;> cases hs
+  | resumeFinish _ _ _ _ hr => rw [hrow] at hr; cases hr
+  | delJob ok _ =>
+    have : (State.delJob (s.dropCopy code ok)).q = s.q := by
+      unfold State.dropCopy State.delJob State.dropRow State.releaseAll State.freeRow
+      repeat' split
+      all_goals rfl
+    exact absurd (hj.symm.trans ((congrFun this j).symm.trans hj')) (by decide)
+  | pbRelease x _ _ =>
+    have e : ((s.release x).goto x .pbStatus).q = s.q := by
+      unfold State.goto State.release; split <;> (try split) <;> rfl
+    exact absurd (hj.symm.trans ((congrFun e j).symm.trans hj')) (by decide)
+  | _ => exact absurd (hj.symm.trans hj') (by decide)
+
+/-- **The deletion job deletes what an ended move left (3.73.5).** A database being deleted, on
+record on the source, whose reservation, if any, belongs to a move no longer running: the deletion
+job leaves no copy and no reservation, or, when deleting the copy fails, a push asks for a hand. -/
+theorem delJob_clears {c : Cls} {r : Bool} {s : State} (h : Reachable code c r s) (ok : Bool)
+    (h1 : s.status = .deleting) (hrow : s.rowT = false)
+    (hk : ∀ k, s.resv = some k → s.acts k ≠ .running) :
+    ((s.dropCopy code ok).delJob.cp = .none ∧ (s.dropCopy code ok).delJob.resv = none) ∨
+      (s.dropCopy code ok).delJob.hand = true := by
+  have htb := (inv_reachable h).tgtBooked (by rw [h1]; decide)
+  cases hv : s.resv with
+  | none =>
+    have hc : s.cp = .none := by
+      cases hc : s.cp
+      · rfl
+      all_goals (have := htb (by rw [hc]; decide); simp [hv, hrow] at this)
+    exact .inl ⟨((dropDel_none code ok s hv).2 hrow).trans hc, (dropDel_none code ok s hv).1⟩
+  | some k =>
+    have e := dropDel_ended ok s k hv (hk k hv) hrow
+    cases ok
+    · exact .inr (e.2.2 rfl)
+    · exact .inl ⟨e.2.1 rfl, e.1⟩
+
+/-- What else holds in every reachable state of the code (3.73.5): a Running action has its job
+queued or its run under way; and a deleted database, on record on the source, has a copy only
+while a reservation is left, and a reservation only while its move runs, unless a push has asked
+for a hand. -/
+structure Inv2 (s : State) : Prop where
+  alive : ∀ k, s.acts k = .running → s.q k = true ∨ ∃ x, s.run = some x ∧ x.act = k
+  copy : s.status = .deleted → s.rowT = false → s.cp ≠ .none → s.resv.isSome = true ∨ s.hand = true
+  resv : s.status = .deleted → s.rowT = false → ∀ k, s.resv = some k →
+    s.acts k = .running ∨ s.hand = true
+
+/-- `Inv2` holds at the start. -/
+theorem inv2_init (c : Cls) (r : Bool) : Inv2 (init c r) := by
+  constructor <;> simp [init]
+
+/-- Closes a step's case of `Inv2` by rewriting. -/
+macro "i2_auto" : tactic => `(tactic| (constructor <;> intros <;> (try simp_all [Sit, PB, State.goto, State.toPb, State.endRun, State.release, upd, Stage.rank, code]) <;>
+  (try subst_vars) <;> (try (repeat' split)) <;>
+  (try simp_all [Sit, PB, State.goto, State.toPb, State.endRun, State.release, upd, Stage.rank, code])))
+
+/-- A run that ends leaves every other Running action with its job queued. -/
+theorem alive_endRun {s : State} {x : Body}
+    (hal : ∀ k, s.acts k = .running → s.q k = true ∨ ∃ y, s.run = some y ∧ y.act = k)
+    (hx : s.run = some x) (a : ASt) (ha : a ≠ .running) :
+    ∀ k, upd s.acts x.act a k = .running → s.q k = true := by
+  intro k hk
+  by_cases e : k = x.act
+  · subst e; simp only [upd, ↓reduceIte] at hk; exact absurd hk ha
+  · simp only [upd, e, ↓reduceIte] at hk
+    rcases hal k hk with h | ⟨y, hy, hk'⟩
+    · exact h
+    · rw [hx] at hy; injection hy with hy; subst hy; exact absurd hk'.symm e
+
+/-- `i2_auto` without the split into `Inv2`'s fields. -/
+macro "i2_rest" : tactic => `(tactic| (intros <;> (try simp_all [Sit, PB, State.goto, State.toPb, State.endRun, State.release, upd, Stage.rank, code]) <;>
+  (try subst_vars) <;> (try (repeat' split)) <;>
+  (try simp_all [Sit, PB, State.goto, State.toPb, State.endRun, State.release, upd, Stage.rank, code])))
+
+set_option maxHeartbeats 0 in
+/-- Each step of the code keeps `Inv2`. -/
+theorem Inv2.step {c : Cls} {s t : State} (hI : Inv code c s) (h2 : Inv2 s)
+    (hst : Step code s t) : Inv2 t := by
+  have ⟨hal, hcp, hrv⟩ := h2
+  clear h2
+  have htb := hI.tgtBooked
+  have hra := hI.runAct
+  have hsit := hI.sit
+  clear hI
+  cases hst with
+  | delJob ok h1 =>
+    obtain ⟨e1, e2, e3, e4, _, _⟩ := dropDel_keeps code ok s
+    refine ⟨fun k hk => ?_, fun _ hrow hc => ?_, fun _ hrow k hk => ?_⟩
+    · rw [e1] at hk; rw [e2, e3]; exact hal k hk
+    · rw [e4] at hrow
+      cases hv : s.resv with
+      | none =>
+        exfalso; apply hc
+        have hc0 : s.cp = .none := by
+          cases hc' : s.cp
+          · rfl
+          all_goals (have := htb (by rw [h1]; decide) (by rw [hc']; decide); simp [hv, hrow] at this)
+        exact ((dropDel_none code ok s hv).2 hrow).trans hc0
+      | some k =>
+        by_cases ha : s.acts k = .running
+        · left; rw [(dropDel_running code ok s k hv ha).1]; rfl
+        · have e := dropDel_ended ok s k hv ha hrow
+          cases ok
+          · exact .inr (e.2.2 rfl)
+          · exact absurd (e.2.1 rfl) hc
+    · rw [e4] at hrow
+      cases hv : s.resv with
+      | none => rw [(dropDel_none code ok s hv).1] at hk; cases hk
+      | some k' =>
+        by_cases ha : s.acts k' = .running
+        · rw [(dropDel_running code ok s k' hv ha).1] at hk
+          injection hk with hk; subst hk; left; rw [e1]; exact ha
+        · rw [(dropDel_ended ok s k' hv ha hrow).1] at hk; cases hk
+  | refuse j hj hg =>
+    have hg' := hg rfl
+    refine ⟨fun k hk => ?_, fun hd hrow hc => hcp hd hrow hc, fun hd hrow k hk => ?_⟩
+    · by_cases e : k = j
+      · subst e; simp [upd] at hk
+      · simp only [upd, e, ↓reduceIte] at hk ⊢
+        rcases hal k hk with h | h
+        · exact .inl h
+        · exact .inr h
+    · by_cases e : k = j
+      · subst e; exact absurd ⟨.inr hd, hk⟩ hg'.2
+      · simp only [upd, e, ↓reduceIte]; exact hrv hd hrow k hk
+  | resumeDeleted j _ hj =>
+    refine ⟨fun k hk => ?_, fun _ _ hc => absurd rfl hc, fun _ _ k hk => by cases hk⟩
+    by_cases e : k = j
+    · subst e; simp [upd] at hk
+    · simp only [upd, e, ↓reduceIte] at hk ⊢
+      rcases hal k hk with h | h
+      · exact .inl h
+      · exact .inr h
+  | resumeDeletedFail j cg rg _ hj =>
+    refine ⟨fun k hk => ?_, fun _ _ _ => .inr rfl, fun _ _ _ _ => .inr rfl⟩
+    by_cases e : k = j
+    · subst e; simp [upd] at hk
+    · simp only [upd, e, ↓reduceIte] at hk ⊢
+      rcases hal k hk with h | h
+      · exact .inl h
+      · exact .inr h
+  | resumeFinish j ok _ hj hrow =>
+    refine ⟨fun k hk => ?_, fun _ hr => absurd (hrow.symm.trans hr) (by decide),
+      fun _ hr => absurd (hrow.symm.trans hr) (by decide)⟩
+    by_cases e : k = j
+    · subst e; simp [upd] at hk
+    · simp only [upd, e, ↓reduceIte] at hk ⊢
+      rcases hal k hk with h | h
+      · exact .inl h
+      · exact .inr h
+  | request =>
+    refine ⟨fun k hk => ?_, fun hd hrow hc => hcp hd hrow hc, fun hd hrow k hk => ?_⟩
+    · by_cases e : k = s.n
+      · subst e; simp [upd]
+      · simp only [upd, e, ↓reduceIte] at hk ⊢
+        exact hal k hk
+    · by_cases e : k = s.n
+      · subst e; exact .inl (by simp [upd])
+      · simp only [upd, e, ↓reduceIte]; exact hrv hd hrow k hk
+  | cut x hx =>
+    refine ⟨fun k hk => ?_, fun hd hrow hc => hcp hd hrow hc, fun hd hrow k hk => hrv hd hrow k hk⟩
+    rcases hal k hk with h | ⟨y, hy, hk'⟩
+    · left; by_cases e : k = x.act
+      · subst e; simp [upd]
+      · simp [upd, e, h]
+    · rw [hx] at hy; injection hy with hy; subst hy hk'; left; simp [upd]
+  | start j hj hs hk =>
+    refine ⟨fun k ha => ?_, fun hd => absurd (hs.symm.trans hd) (by decide),
+      fun hd => absurd (hs.symm.trans hd) (by decide)⟩
+    by_cases e : k = j
+    · subst e; exact .inr ⟨_, rfl, rfl⟩
+    · rcases hal k ha with h | ⟨y, hy, hk'⟩
+      · left; show upd s.q j false k = true; simp [upd, e, h]
+      · exfalso; subst hk'; exact hk y.act (hra y hy).1 e ha
+  | stopOk x hx hpc _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | stopFail x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | clearOk x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | clearFail x _ hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | archiveOk x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | archiveFail x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | hibOk x hx hpc _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | hibFail x _ hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | deployOk x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | deployFail x _ hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | verifyOk x hx hpc _ _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | verifyFail x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | stillOk x hx hpc _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | stillFail x hx hpc _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | routeOk x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | routeHalf x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
+    all_goals i2_rest
+  | routeFail x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
+    all_goals i2_rest
+  | record x hx hpc _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | recordGone x hx hpc _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | recordOther x hx hpc _ _ _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
+    all_goals i2_rest
+  | recordFail x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
+    all_goals i2_rest
+  | delOrigOk x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | delOrigFail x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | finish x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .success (by decide) k hk)
+    all_goals i2_rest
+  | finishFail x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
+    all_goals i2_rest
+  | pbRead x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | pbCopy x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | pbWake x hx hpc _ =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | pbRoute x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | pbClear x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | pbRelease x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    i2_auto
+  | pbStatus x hx hpc =>
+    have hs := hsit x hx; have ha := hra x hx
+    simp only [Sit, hpc] at hs
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
+    all_goals i2_rest
+  | pbFail x hx _ =>
+    have ha := hra x hx
+    constructor
+    case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
+    all_goals i2_rest
+  | delReq _ _ => i2_auto
+  | flip => i2_auto
+  | write _ _ => i2_auto
+
+/-- `Inv2` holds in every reachable state of the code. -/
+theorem inv2_reachable {c : Cls} {r : Bool} {s : State} (h : Reachable code c r s) : Inv2 s := by
+  induction h with
+  | init => exact inv2_init c r
+  | step hr hst ih => exact Inv2.step (inv_reachable hr) ih hst
+
+/-- **A deleted database keeps nothing from a move once its jobs are done (3.73.5).** When a
+database on record on the source is deleted, no run is under way and no job is queued, no copy
+and no reservation is left, or a push has asked for a hand. (Before 3.73.5 the copy and the
+reservation could stay with no push asking: `reservationKept_afterDeletion_before446`,
+`orphanCopy_afterDeletion_before446`. Which hand the push asks for: `halfFinished_afterDeletion`.) -/
+theorem deleted_leavesNothing {c : Cls} {r : Bool} {s : State} (h : Reachable code c r s)
+    (hd : s.status = .deleted) (hrow : s.rowT = false) (hrun : s.run = none)
+    (hq : ∀ j, s.q j = false) : (s.cp = .none ∧ s.resv = none) ∨ s.hand = true := by
+  have h2 := inv2_reachable h
+  cases hh : s.hand
+  · left
+    have hv : s.resv = none := by
+      cases hv : s.resv with
+      | none => rfl
+      | some k =>
+        rcases h2.resv hd hrow k hv with ha | ha
+        · rcases h2.alive k ha with h' | ⟨x, hx, _⟩
+          · rw [hq k] at h'; cases h'
+          · rw [hrun] at hx; cases hx
+        · rw [hh] at ha; cases ha
+    refine ⟨?_, hv⟩
+    cases hc : s.cp
+    · rfl
+    all_goals
+      rcases h2.copy hd hrow (by rw [hc]; decide) with h' | h'
+      · rw [hv] at h'; cases h'
+      · rw [hh] at h'; cases h'
+  · exact .inr rfl
 
 end ZektorVerified.Processes.ServerMove
