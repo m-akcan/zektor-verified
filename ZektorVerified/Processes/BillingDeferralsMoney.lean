@@ -19,26 +19,31 @@ open ZektorVerified.Billing
 
 /-! ## Reading the state -/
 
+/-- Invoice `i` exists when `i` is at least 1 and in the list. -/
 theorem inv?_eq_some {s : State} {i : Nat} {v : Invoice} :
     inv? s i = some v ↔ 0 < i ∧ s.invoices[i - 1]? = some v := by
   unfold inv?; split <;> simp_all <;> omega
 
+/-- An invoice's number is between 1 and the number of invoices. -/
 theorem inv?_lt {s : State} {i : Nat} {v : Invoice} (h : inv? s i = some v) :
     0 < i ∧ i ≤ s.invoices.length := by
   rw [inv?_eq_some] at h
   have := (List.getElem?_eq_some_iff.1 h.2).1
   omega
 
+/-- Payment `p` exists when `p` is at least 1 and in the list. -/
 theorem pay?_eq_some {s : State} {p : Nat} {q : Payment} :
     pay? s p = some q ↔ 0 < p ∧ s.payments[p - 1]? = some q := by
   unfold pay?; split <;> simp_all <;> omega
 
+/-- A payment's number is between 1 and the number of payments. -/
 theorem pay?_lt {s : State} {p : Nat} {q : Payment} (h : pay? s p = some q) :
     0 < p ∧ p ≤ s.payments.length := by
   rw [pay?_eq_some] at h
   have := (List.getElem?_eq_some_iff.1 h.2).1
   omega
 
+/-- The numbered invoices are exactly the invoices with their numbers. -/
 theorem mem_numbered {s : State} {i : Nat} {v : Invoice} :
     (i, v) ∈ numbered s ↔ inv? s i = some v := by
   simp only [numbered, List.mem_map, Prod.exists, Prod.mk.injEq, inv?_eq_some]
@@ -49,10 +54,12 @@ theorem mem_numbered {s : State} {i : Nat} {v : Invoice} :
   · rintro ⟨hi, hv⟩
     exact ⟨v, i - 1, by rw [List.mem_zipIdx_iff_getElem?]; simpa using hv, by omega, rfl⟩
 
+/-- A month is billed when an invoice that counts holds it. -/
 theorem existing_iff {s : State} {m : Nat} :
     existing s m = true ↔ ∃ i v, inv? s i = some v ∧ v.covers m = true ∧ live s i v = true := by
   simp only [existing, List.any_eq_true, Prod.exists, Bool.and_eq_true, mem_numbered]
 
+/-- An invoice is uncollected when it failed and no case collects it. -/
 theorem uncollected_iff {s : State} {i : Nat} :
     uncollected s i = true ↔ ∃ v, inv? s i = some v ∧ v.status = .failed ∧ s.openCase ≠ i := by
   unfold uncollected
@@ -60,15 +67,18 @@ theorem uncollected_iff {s : State} {i : Nat} :
   · rename_i v hv; simp [hv]
   · rename_i hv; simp [hv]
 
+/-- An invoice does not count exactly when it failed and no case collects it. -/
 theorem live_eq_false {s : State} {i : Nat} {v : Invoice} :
     live s i v = false ↔ v.status = .failed ∧ s.openCase ≠ i := by
   unfold live
   cases h : v.status <;> simp
 
+/-- A deferral is open when the month is deferred and on no invoice, or on one nothing collects. -/
 theorem openDeferral_iff {s : State} {d : Nat} :
     openDeferral s d = true ↔ s.deferred d ≠ .no ∧ (s.defInv d = 0 ∨ uncollected s (s.defInv d) = true) := by
   simp [openDeferral]
 
+/-- The deferrals a bill of `m` takes: open, before `m`, with no billed month after them. -/
 theorem mem_openDefs {s : State} {m d : Nat} :
     d ∈ openDefs s m ↔ d < m ∧ openDeferral s d = true ∧ ∀ k, d < k → k < m → existing s k = false := by
   simp only [openDefs, List.mem_filter, List.mem_range, Bool.and_eq_true, Bool.not_eq_true',
@@ -77,6 +87,7 @@ theorem mem_openDefs {s : State} {m d : Nat} :
   · rintro ⟨h1, h2, h3⟩; exact ⟨h1, h2, fun k hdk hkm => h3 k hkm hdk⟩
   · rintro ⟨h1, h2, h3⟩; exact ⟨h1, h2, fun k hkm hdk => h3 k hdk hkm⟩
 
+/-- The invoices a bill of `m` replaces: failed ones that hold `m` or a deferral it takes. -/
 theorem mem_replaced {s : State} {m i : Nat} {D : List Nat} :
     i ∈ replaced s m D ↔ ∃ v, inv? s i = some v ∧ v.status = .failed ∧
       (v.covers m = true ∨ ∃ d ∈ D, s.defInv d = i) := by
@@ -86,6 +97,7 @@ theorem mem_replaced {s : State} {m i : Nat} {D : List Nat} :
   · rintro ⟨j, v, ⟨hv, hs, hc⟩, rfl⟩; exact ⟨v, hv, hs, hc⟩
   · rintro ⟨v, hv, hs, hc⟩; exact ⟨i, v, ⟨hv, hs, hc⟩, rfl⟩
 
+/-- Mollie's payments for invoice `i` that have not failed. -/
 theorem mem_lostPays {s : State} {i p : Nat} :
     p ∈ lostPays s i ↔ ∃ q, pay? s p = some q ∧ q.inv = i ∧ q.st ≠ .failed := by
   simp only [lostPays, List.mem_filter, List.mem_map, List.mem_range]
@@ -99,6 +111,7 @@ theorem mem_lostPays {s : State} {i p : Nat} :
     refine ⟨⟨p - 1, by omega, by omega⟩, ?_⟩
     rw [hq]; simp [hi, hst]
 
+/-- Lost invoices: replaced, for money, following no payment, with a payment at Mollie. -/
 theorem mem_lost {s : State} {R : List Nat} {i : Nat} :
     i ∈ lost s R ↔ i ∈ R ∧ ∃ v, inv? s i = some v ∧ v.pay = 0 ∧ v.amount ≠ 0 ∧ lostPays s i ≠ [] := by
   simp only [lost, List.mem_filter]
@@ -111,6 +124,7 @@ theorem mem_lost {s : State} {R : List Nat} {i : Nat} :
     refine ⟨hR, ?_⟩
     rw [hv]; simp [h1, h2, h3]
 
+/-- An invoice is replaced by a newer one when a later invoice holds one of its months. -/
 theorem replacedByNewer_iff {s : State} {i : Nat} :
     replacedByNewer s i = true ↔ ∃ v j w, inv? s i = some v ∧ inv? s j = some w ∧ i < j ∧
       w.first ≤ v.last ∧ v.first ≤ w.last := by
@@ -125,6 +139,7 @@ theorem replacedByNewer_iff {s : State} {i : Nat} :
       exact ⟨j, w, hw, ⟨hij, h1⟩, h2⟩
   · rename_i hv; simp [hv]
 
+/-- A month is on a failed invoice when a failed invoice holds it. -/
 theorem failedHere_iff {s : State} {m : Nat} :
     failedHere s m = true ↔ ∃ i v, inv? s i = some v ∧ v.covers m = true ∧ v.status = .failed := by
   simp only [failedHere, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq]
@@ -136,6 +151,7 @@ theorem failedHere_iff {s : State} {m : Nat} :
     rw [inv?_eq_some] at hv
     exact ⟨v, List.mem_of_getElem? hv.2, hc, hs⟩
 
+/-- "Bill X first" is silent when every month with usage after the first deferral is one the bill takes. -/
 theorem gap_eq_nil {P : Params} {m : Nat} {D : List Nat} :
     gap P m D = [] ↔ ∀ k, k < m → (∃ d ∈ D, d < k) → k ∉ D → P.amt k = 0 := by
   simp only [gap, List.filter_eq_nil_iff, List.mem_range]
@@ -150,6 +166,7 @@ theorem gap_eq_nil {P : Params} {m : Nat} {D : List Nat} :
       bne_iff_ne, ne_eq] at hc
     exact hc.2 (h k hk hc.1.1 (by simpa using hc.1.2))
 
+/-- The invoice the webhook finds follows the payment. -/
 theorem find?_some {s : State} {p i : Nat} {v : Invoice}
     (h : (numbered s).find? (fun (_, w) => w.pay == p) = some (i, v)) :
     inv? s i = some v ∧ v.pay = p := by
@@ -158,6 +175,7 @@ theorem find?_some {s : State} {p i : Nat} {v : Invoice}
   simp at hp
   exact ⟨hm, hp⟩
 
+/-- When the webhook finds no invoice, none follows the payment. -/
 theorem find?_none {s : State} {p : Nat}
     (h : (numbered s).find? (fun (_, w) => w.pay == p) = none) :
     ∀ i v, inv? s i = some v → v.pay ≠ p := by
@@ -165,11 +183,13 @@ theorem find?_none {s : State} {p : Nat}
   rw [List.find?_eq_none] at h
   exact h (i, v) (mem_numbered.2 hv) (by simp [hp])
 
+/-- The `k`-th numbered invoice is invoice `k + 1`. -/
 theorem numbered_getElem? (s : State) (k : Nat) :
     (numbered s)[k]? = s.invoices[k]?.map fun v => (k + 1, v) := by
   simp only [numbered, List.getElem?_map, List.getElem?_zipIdx, Option.map_map]
   cases s.invoices[k]? <;> simp
 
+/-- There are as many numbered invoices as invoices. -/
 theorem length_numbered (s : State) : (numbered s).length = s.invoices.length := by
   simp [numbered]
 
@@ -288,13 +308,16 @@ structure MInv (P : Params) (c : Int) (s : State) : Prop where
 
 /-! ## What follows from it -/
 
+/-- A dead invoice does not count. -/
 theorem Dead.not_live {s : State} {i : Nat} {v : Invoice} (h : Dead s i v) : live s i v = false :=
   live_eq_false.2 ⟨h.1, h.2.1⟩
 
+/-- Two invoices that hold the same month overlap. -/
 theorem overlaps_of_covers {v w : Invoice} {m : Nat} (hv : v.covers m = true) (hw : w.covers m = true) :
     overlaps v w := by
   simp [Invoice.covers] at hv hw; exact ⟨by omega, by omega⟩
 
+/-- Overlap is symmetric. -/
 theorem overlaps_comm {v w : Invoice} : overlaps v w ↔ overlaps w v := by
   unfold overlaps; omega
 
@@ -322,6 +345,7 @@ theorem MInv.open_not_live {P : Params} {c : Int} {s : State} (h : MInv P c s) {
     · subst heq; rw [hv] at hw; cases hw
       exact live_eq_false.2 ⟨hfail, hcase⟩
 
+/-- When a month is not billed, no invoice that holds it counts. -/
 theorem not_live_of_existing {s : State} {k i : Nat} {v : Invoice} (hk : existing s k = false)
     (hv : inv? s i = some v) (hc : v.covers k = true) : live s i v = false := by
   cases hl : live s i v
@@ -362,6 +386,7 @@ theorem MInv.replaced_paysFailed {P : Params} {c : Int} {s : State} (h : MInv P 
       have := h.failedPay i v q hv hf (e ▸ hq)
       exact hnf this
 
+/-- A dead invoice stays dead when its status, case and payments stay and its credit stays or goes to zero. -/
 theorem Dead.transfer {s t : State} {i : Nat} {v v' : Invoice} (h : Dead s i v)
     (hst : v'.status = v.status) (hc : v'.credit = 0 ∨ v'.credit = v.credit)
     (ho : t.openCase = s.openCase)
@@ -372,6 +397,7 @@ theorem Dead.transfer {s t : State} {i : Nat} {v v' : Invoice} (h : Dead s i v)
 
 /-! ## A bill that invoices -/
 
+/-- The deferrals a bill takes are in month order. -/
 theorem openDefs_sorted (s : State) (m : Nat) : (openDefs s m).Pairwise (· < ·) := by
   unfold openDefs; exact List.pairwise_lt_range.filter _
 
@@ -391,10 +417,12 @@ theorem headD_openDefs (s : State) (m : Nat) :
     · exact Nat.le_refl _
     · exact Nat.le_of_lt ((List.pairwise_cons.1 hp).1 d hd)
 
+/-- Dropping the numbers gives back the invoices. -/
 theorem numbered_map_snd (s : State) : (numbered s).map Prod.snd = s.invoices := by
   simp only [numbered, List.map_map]
   exact List.zipIdx_map_fst 0 s.invoices
 
+/-- A sum splits into the part a filter keeps and the rest. -/
 theorem sum_split {α : Type} (L : List α) (g : α → Bool) (f : α → Nat) :
     (L.map fun x => if g x then 0 else f x).sum + ((L.filter g).map f).sum = (L.map f).sum := by
   induction L with
@@ -405,19 +433,26 @@ theorem sum_split {α : Type} (L : List α) (g : α → Bool) (f : α → Nat) :
 def zeroR (R : List Nat) (x : Nat × Invoice) : Invoice :=
   if R.contains x.1 then { x.2 with credit := 0 } else x.2
 
+/-- Giving credit back keeps an invoice's first month. -/
 @[simp] theorem zeroR_first (R : List Nat) (x : Nat × Invoice) : (zeroR R x).first = x.2.first := by
   unfold zeroR; split <;> rfl
+/-- Giving credit back keeps an invoice's last month. -/
 @[simp] theorem zeroR_last (R : List Nat) (x : Nat × Invoice) : (zeroR R x).last = x.2.last := by
   unfold zeroR; split <;> rfl
+/-- Giving credit back keeps an invoice's amount. -/
 @[simp] theorem zeroR_amount (R : List Nat) (x : Nat × Invoice) : (zeroR R x).amount = x.2.amount := by
   unfold zeroR; split <;> rfl
+/-- Giving credit back keeps an invoice's status. -/
 @[simp] theorem zeroR_status (R : List Nat) (x : Nat × Invoice) : (zeroR R x).status = x.2.status := by
   unfold zeroR; split <;> rfl
+/-- Giving credit back keeps an invoice's payment. -/
 @[simp] theorem zeroR_pay (R : List Nat) (x : Nat × Invoice) : (zeroR R x).pay = x.2.pay := by
   unfold zeroR; split <;> rfl
+/-- Giving credit back keeps the months an invoice holds. -/
 @[simp] theorem zeroR_covers (R : List Nat) (x : Nat × Invoice) (k : Nat) :
     (zeroR R x).covers k = x.2.covers k := by
   simp [Invoice.covers]
+/-- Giving credit back zeroes the credit of replaced invoices only. -/
 theorem zeroR_credit (R : List Nat) (x : Nat × Invoice) :
     (zeroR R x).credit = if R.contains x.1 then 0 else x.2.credit := by
   unfold zeroR; split <;> rfl
@@ -458,6 +493,7 @@ theorem creditSum_zeroR (s : State) (m : Nat) (D : List Nat) :
 def billCredit (P : Params) (s : State) (m : Nat) (D R : List Nat) : Nat × Nat × Int :=
   applyCredit (s.credit + creditOf s R) (P.amt m + amtOf P D)
 
+/-- What a bill that invoices does: it appends one invoice, adds at most one payment for it, and moves credit. -/
 theorem invoice_shape (P : Params) (s : State) (m : Nat) (D R : List Nat) (o : Outcome) :
     ∃ st p x, (invoice P s m D R o).invoices = (numbered s).map (zeroR R) ++
         [⟨D.headD m, m, (billCredit P s m D R).2.1, (billCredit P s m D R).1, st, p⟩] ∧
@@ -747,7 +783,7 @@ theorem MInv.invoiceStep {P : Params} {c : Int} {s t : State} {m : Nat} {new : I
         · exact hd.transfer (by simp) (by rw [zeroR_credit]; split <;> simp) hcase
             (fun p q hq hi => hPold p q i v0 hq hi hv0)
         · refine ⟨by simpa using hf, by rw [hcase]; exact hoc, ?_, ?_⟩
-          · rw [zeroR_credit, if_pos (List.contains_iff_mem.2 hiR)]
+          · rw [zeroR_credit, ite_eq_left_of_eq_true _ _ (eq_true (List.contains_iff_mem.2 hiR))]
           · intro p q hq hi
             exact hRpays i hiR p q (hPold p q i v0 hq hi hv0) hi
     · rcases hcases i v hv with ⟨rfl, rfl⟩ | ⟨v0, hv0, rfl⟩
@@ -830,13 +866,16 @@ theorem MInv.invoiceStep {P : Params} {c : Int} {s t : State} {m : Nat} {new : I
 def SameShape (v w : Invoice) : Prop :=
   v.first = w.first ∧ v.last = w.last ∧ v.amount = w.amount ∧ v.credit = w.credit
 
+/-- Invoices with the same months hold the same months. -/
 theorem SameShape.covers {v w : Invoice} (h : SameShape v w) (k : Nat) : v.covers k = w.covers k := by
   simp [Invoice.covers, h.1, h.2.1]
 
+/-- Invoices with the same months overlap the same invoices. -/
 theorem SameShape.overlaps_iff {v w v' w' : Invoice} (hv : SameShape v' v) (hw : SameShape w' w) :
     overlaps v' w' ↔ overlaps v w := by
   unfold BillingDeferrals.overlaps; rw [hv.1, hv.2.1, hw.1, hw.2.1]
 
+/-- Changing invoices in place without touching credit keeps the credit they hold. -/
 theorem creditSum_of_shape {s t : State} (g : Nat → Invoice → Invoice)
     (hI : ∀ j, inv? t j = (inv? s j).map (g j))
     (hg : ∀ j w, inv? s j = some w → SameShape (g j w) w) : creditSum t = creditSum s := by
@@ -853,6 +892,7 @@ theorem creditSum_of_shape {s t : State} (g : Nat → Invoice → Invoice)
     have := hg (k + 1) w (by simp [inv?, hk])
     simp [this.2.2.2]
 
+/-- An invoice after an in-place change came from one before it. -/
 theorem inv?_back {s t : State} {g : Nat → Invoice → Invoice}
     (hI : ∀ j, inv? t j = (inv? s j).map (g j)) {i : Nat} {v : Invoice} (hv : inv? t i = some v) :
     ∃ w, inv? s i = some w ∧ v = g i w := by
@@ -861,6 +901,7 @@ theorem inv?_back {s t : State} {g : Nat → Invoice → Invoice}
   | none => rw [hw] at hv; cases hv
   | some w => rw [hw] at hv; exact ⟨w, rfl, (Option.some.inj hv).symm⟩
 
+/-- An invoice before an in-place change is still there after it. -/
 theorem inv?_fwd {s t : State} {g : Nat → Invoice → Invoice}
     (hI : ∀ j, inv? t j = (inv? s j).map (g j)) {i : Nat} {w : Invoice} (hw : inv? s i = some w) :
     inv? t i = some (g i w) := by
@@ -929,6 +970,7 @@ theorem MInv.ofShape {P : Params} {c : Int} {s t : State} (h : MInv P c s)
   zeroAmount := zeroAmount
   sum := by rw [hcr, creditSum_of_shape g hI hg]; exact h.sum
 
+/-- Changing invoice `i` is an in-place change. -/
 theorem inv?_setInv' {s t : State} {i : Nat} {v v' : Invoice} (hi : inv? s i = some v)
     (h : t.invoices = setInv s i v') (j : Nat) :
     inv? t j = (inv? s j).map (fun w => if j = i then v' else w) := by
@@ -939,11 +981,13 @@ theorem inv?_setInv' {s t : State} {i : Nat} {v v' : Invoice} (hi : inv? s i = s
 
 /-! ### Time, refusals, deferrals, dunning's end -/
 
+/-- A month passing keeps the invariant. -/
 theorem MInv.tick {P : Params} {c : Int} {s : State} (h : MInv P c s) : MInv P c (tick s) :=
   { h with
     range := fun i v hv => by have := h.range i v hv; exact ⟨this.1, by simp [BillingDeferrals.tick]; omega, this.2.2⟩
     defMonth := fun d hd => by have := h.defMonth d hd; exact ⟨by simp [BillingDeferrals.tick]; omega, this.2⟩ }
 
+/-- Ending the dunning case and changing nothing else keeps the invariant. -/
 theorem MInv.closeCase {P : Params} {c : Int} {s t : State} (h : MInv P c s)
     (hinv : t.invoices = s.invoices) (hpay : t.payments = s.payments) (hnow : t.now = s.now)
     (hcr : t.credit = s.credit) (hdef : t.deferred = s.deferred) (hdi : t.defInv = s.defInv)
@@ -979,6 +1023,7 @@ theorem MInv.closeCase {P : Params} {c : Int} {s t : State} (h : MInv P c s)
     zeroAmount := by intro i v hv; rw [hI] at hv; simp only [hP]; exact h.zeroAmount i v hv
     sum := by rw [hcr, hcs]; exact h.sum }
 
+/-- A month that is not billed and not on a failed invoice is on no invoice. -/
 theorem no_invoice_covers {s : State} {m : Nat} (hex : existing s m = false)
     (hf : failedHere s m = false) : ∀ i v, inv? s i = some v → v.covers m = false := by
   intro i v hv
@@ -1012,22 +1057,23 @@ theorem MInv.deferAs {P : Params} {c : Int} {s : State} {m : Nat} (k : Deferral)
       simp only [BillingDeferrals.deferAs] at hd h0
       by_cases e : d = m
       · subst e; exact hnc i v hv
-      · rw [if_neg e] at hd; exact h.defNone d hd h0 i v hv
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false e)] at hd; exact h.defNone d hd h0 i v hv
     defSome := by
       intro d hd hne
       simp only [BillingDeferrals.deferAs] at hd hne ⊢
       by_cases e : d = m
       · subst e; exact absurd (h.noDef _ hno) hne
-      · rw [if_neg e] at hd; exact h.defSome d hd hne
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false e)] at hd; exact h.defSome d hd hne
     defNewest := by
       intro d hd i v hv hc
       simp only [BillingDeferrals.deferAs] at hd ⊢
       by_cases e : d = m
       · subst e; rw [hnc i v hv] at hc; cases hc
-      · rw [if_neg e] at hd; exact h.defNewest d hd i v hv hc }
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false e)] at hd; exact h.defNewest d hd i v hv hc }
 
 /-! ### Mollie settles a payment -/
 
+/-- Mollie settling an open payment keeps the invariant. -/
 theorem MInv.setPaymentStep {P : Params} {c : Int} {s : State} {p : Nat} {q : Payment} {st : PayStatus}
     (h : MInv P c s) (hq : pay? s p = some q) (ho : q.st = .open) :
     MInv P c (setPayment s p { q with st := st }) := by
@@ -1083,6 +1129,7 @@ theorem MInv.setPaymentStep {P : Params} {c : Int} {s : State} {p : Nat} {q : Pa
 
 /-! ### Webhooks, and dunning settling a payment Mollie has paid -/
 
+/-- What a webhook does: it sets the invoice's status from the payment's, and opens or ends the case. -/
 theorem settle_spec (s : State) (i p : Nat) (rec : Invoice) (stored : Bool) (q : Payment)
     (hq : pay? s p = some q) :
     ∃ st oc, (settle s i p rec stored).invoices = setInv s i { rec with status := st } ∧
@@ -1402,11 +1449,13 @@ theorem MInv.customerPaysStep {P : Params} {c : Int} {s t : State} {v : Invoice}
 
 /-! ### Bill adopting lost payments -/
 
+/-- A number not in a list is not contained in it. -/
 theorem contains_false {L : List Nat} {j : Nat} (e : j ∉ L) : L.contains j = false := by
   cases hc : L.contains j
   · rfl
   · exact absurd (List.contains_iff_mem.1 hc) e
 
+/-- Bill adopting Mollie's lost payments keeps the invariant. -/
 theorem MInv.adoptStep {P : Params} {c : Int} {s t : State} {L : List Nat} {choose : Nat → Nat}
     (h : MInv P c s)
     (hL : ∀ i ∈ L, ∃ v, inv? s i = some v ∧ v.pay = 0 ∧ v.amount ≠ 0)
@@ -1488,5 +1537,421 @@ theorem MInv.adoptStep {P : Params} {c : Int} {s t : State} {L : List Nat} {choo
       exact absurd ha hwa
     · obtain ⟨h1, h2, h3⟩ := h.zeroAmount j v' hw ha
       exact ⟨h1, h2, fun p' q' hq' => h3 p' q' (by rw [← hP]; exact hq')⟩
+
+/-! ## Every reachable state -/
+
+/-- Before any billing, the invariant holds. -/
+theorem minv_init (P : Params) (c : Int) : MInv P c (init c) where
+  range := by intro i v hv; simp [inv?, init] at hv
+  defMonth := by intro d hd; exact absurd rfl hd
+  noDef := fun _ _ => rfl
+  defNone := by intro d hd; exact absurd rfl hd
+  defSome := by intro d hd; exact absurd rfl hd
+  defNewest := by intro d hd; exact absurd rfl hd
+  dead := by intro i v j w hv; simp [inv?, init] at hv
+  payInv := by intro p q hq; simp [pay?, init] at hq
+  followed := by intro p q v hq; simp [pay?, init] at hq
+  onlyPay := by intro p q p' q' v hq; simp [pay?, init] at hq
+  payOf := by intro i v hv; simp [inv?, init] at hv
+  failedPay := by intro i v q hv; simp [inv?, init] at hv
+  caseInv := by intro hc; exact absurd rfl hc
+  zeroAmount := by intro i v hv; simp [inv?, init] at hv
+  sum := by simp [creditSum, init]
+
+/-- A small bill has usage, and its month is on no failed invoice. -/
+theorem small_facts {P : Params} {s : State} {m : Nat} {D : List Nat} (h : small P s m D = true) :
+    P.amt m ≠ 0 ∧ failedHere s m = false := by
+  unfold small at h
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at h
+  exact ⟨h.1.1.1, h.2⟩
+
+/-- When Bill defers a month, it has usage, is on no failed invoice, and no later month is billed. -/
+theorem defers_facts {P : Params} {s : State} {m : Nat} {D : List Nat} (h : defers P s m D = true) :
+    P.amt m ≠ 0 ∧ failedHere s m = false ∧ laterBilled s m = false := by
+  unfold defers at h
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨(small_facts h.1.1.1).1, (small_facts h.1.1.1).2, h.2⟩
+
+/-- Every step keeps the invariant. -/
+theorem MInv.step {P : Params} {c : Int} {s t : State} (hst : Step P s t) (h : MInv P c s) :
+    MInv P c t := by
+  cases hst with
+  | timePasses => exact h.tick
+  | billAdopts m choose _ _ _ _ hch =>
+    refine h.adoptStep (L := lost s (replaced s m (openDefs s m))) (choose := choose) ?_ ?_
+      rfl rfl rfl rfl rfl rfl rfl
+    · intro i hi; obtain ⟨_, v, hv, h1, h2, _⟩ := mem_lost.1 hi; exact ⟨v, hv, h1, h2⟩
+    · intro i hi; exact mem_lostPays.1 (hch i hi)
+  | billRefuses m => exact { h with }
+  | billDefers m hm hex hd _ _ _ hdef =>
+    obtain ⟨ha, hf, hlb⟩ := defers_facts hdef
+    have hno : s.deferred m = .no := by
+      rcases hd with hd | hd
+      · exact hd
+      · rw [hlb] at hd; cases hd
+    exact h.deferAs .auto hm ha hno (no_invoice_covers hex hf)
+  | billInvoices m o hm hex _ hl hpos hgap _ =>
+    obtain ⟨st, p, x, hinv, hpay, hcr, hnow, hdef, hoc, hdi, hx, hp, hfail, hzero⟩ :=
+      invoice_shape P s m (openDefs s m) (replaced s m (openDefs s m)) o
+    exact h.invoiceStep hm hex hl hpos hgap rfl rfl rfl rfl hinv hpay hcr hnow hdef hoc hdi hx hp
+      hfail hzero
+  | adminDefers m hm hex hno _ _ _ hsmall _ =>
+    obtain ⟨ha, hf⟩ := small_facts hsmall
+    exact h.deferAs .admin hm ha hno (no_invoice_covers hex hf)
+  | mollieSettles p q st hq ho _ => exact h.setPaymentStep hq ho
+  | webhook p q i v stored hq _ hfind =>
+    obtain ⟨hv, hvp⟩ := find?_some hfind
+    have hp0 : p ≠ 0 := Nat.ne_of_gt (pay?_lt hq).1
+    obtain ⟨q', hq', hqi⟩ := h.payOf i v hv (by rw [hvp]; exact hp0)
+    rw [hvp, hq] at hq'; cases hq'
+    exact h.settleStep stored hq hqi hv ⟨rfl, rfl, rfl, rfl⟩ hvp (.inl hvp)
+      (fun hf => h.failedPay i v q hv hf (by rw [hvp]; exact hq))
+      (fun j w hw hij ho => ⟨rfl, (h.dead i v j w hv hw hij ho).2.2.2 p q hq hqi⟩)
+  | webhookAdopts p q v stored hq _ _ hv hv0 _ hrep =>
+    refine h.settleStep stored hq rfl hv ⟨rfl, rfl, rfl, rfl⟩ rfl (.inr hv0)
+      (fun hf => by simp at hf) ?_
+    intro j w hw hij ho
+    exfalso
+    have := replacedByNewer_iff.2 ⟨v, j, w, hv, hw, hij, ho.1, ho.2⟩
+    rw [hrep] at this; cases this
+  | customerSettlesPaid v stored hoc _ hv _ _ =>
+    exact h.customerSettlesPaidStep hoc hv rfl rfl rfl rfl rfl rfl rfl
+  | customerPaysOutstanding v hoc _ hv _ hcur =>
+    exact h.customerPaysStep hoc hv hcur rfl rfl rfl rfl rfl rfl rfl
+  | dunningGivesUp v _ _ _ _ => exact h.closeCase rfl rfl rfl rfl rfl rfl rfl
+  | dunningSeesPaid v _ _ _ => exact h.closeCase rfl rfl rfl rfl rfl rfl rfl
+  | dunningSettlesPaid v stored hoc hv _ hpaid =>
+    have hcp : curPay s = v.pay := by unfold curPay; rw [hv]; rfl
+    obtain ⟨w, hw, hwp, _⟩ := h.caseInv hoc
+    rw [hv] at hw; cases hw
+    unfold paidAtMollie at hpaid
+    cases hq : pay? s (curPay s) with
+    | none => rw [hq] at hpaid; cases hpaid
+    | some q =>
+      have hq' := hq
+      rw [hcp] at hq'
+      obtain ⟨q', hq'', hqi⟩ := h.payOf _ v hv hwp
+      rw [hq'] at hq''; cases hq''
+      exact h.settleStep stored hq hqi hv ⟨rfl, rfl, rfl, rfl⟩ hcp.symm (.inl hcp.symm)
+        (fun hf => h.failedPay _ v q hv hf hq')
+        (fun j w hw hij ho => absurd rfl (h.dead _ v j w hv hw hij ho).2.1)
+
+/-- The invariant holds in every reachable state. -/
+theorem minv_reachable {P : Params} {c : Int} {s : State} (h : Reachable P c s) : MInv P c s := by
+  induction h with
+  | init => exact minv_init P c
+  | step _ hst ih => exact ih.step hst
+
+/-! ## The rules -/
+
+/-- A list with no repeats whose elements are all equal has at most one. -/
+theorem length_le_one {L : List Nat} (hn : L.Nodup) (h : ∀ a ∈ L, ∀ b ∈ L, a = b) : L.length ≤ 1 := by
+  match L, hn, h with
+  | [], _, _ => simp
+  | [_], _, _ => simp
+  | a :: b :: T, hn, h =>
+    exfalso
+    have e := h a (by simp) b (by simp)
+    subst e
+    simp at hn
+
+/-- The invoice numbers are 1 to the number of invoices. -/
+theorem numbered_map_fst (s : State) :
+    (numbered s).map Prod.fst = List.range' 1 s.invoices.length := by
+  apply List.ext_getElem?
+  intro k
+  rw [List.getElem?_map, numbered_getElem?]
+  by_cases hk : k < s.invoices.length
+  · rw [List.getElem?_range' hk, List.getElem?_eq_getElem hk]; simp; omega
+  · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by simp; omega)]; rfl
+
+/-- The invoices on `onLive` are those that hold the month and count. -/
+theorem mem_onLive {s : State} {m i : Nat} :
+    i ∈ onLive s m ↔ ∃ v, inv? s i = some v ∧ v.covers m = true ∧ live s i v = true := by
+  simp only [onLive, List.mem_map, List.mem_filter, Prod.exists, mem_numbered, Bool.and_eq_true]
+  constructor
+  · rintro ⟨j, v, ⟨hv, hc, hl⟩, rfl⟩; exact ⟨v, hv, hc, hl⟩
+  · rintro ⟨v, hv, hc, hl⟩; exact ⟨i, v, ⟨hv, hc, hl⟩, rfl⟩
+
+/-- No invoice is on `onLive` twice. -/
+theorem onLive_nodup (s : State) (m : Nat) : (onLive s m).Nodup := by
+  unfold onLive
+  refine List.Nodup.sublist (List.filter_sublist.map _) ?_
+  rw [numbered_map_fst]; exact List.nodup_range' 1
+
+/-- A failed invoice nothing collects holds month `m`: it waits for an admin's Bill. -/
+def toBillAgain (s : State) (m : Nat) : Bool :=
+  (numbered s).any fun (i, v) => v.covers m && uncollected s i
+
+/-- Every month with usage, once billed or deferred, is on exactly one invoice that counts and its
+deferral is not open; or it is on none, and its deferral is open or a failed invoice nothing
+collects holds it, waiting to be billed again. -/
+def MonthAccounted (P : Params) (s : State) : Prop :=
+  ∀ m, (s.deferred m != .no || s.invoices.any (·.covers m)) = true → P.amt m ≠ 0 →
+    ((onLive s m).length = 1 ∧ openDeferral s m = false) ∨
+    (onLive s m = [] ∧ (openDeferral s m = true ∨ toBillAgain s m = true))
+
+/-- **Every month is accounted for.** In every reachable state, for any number of months, each
+month with usage that was billed or deferred is on exactly one invoice that counts, or on none and
+still open or waiting to be billed again. -/
+theorem monthAccounted_invariant (h : Reachable P c s) : MonthAccounted P s := by
+  have hi := minv_reachable h
+  intro m htouch _
+  by_cases hL : ∃ i v, inv? s i = some v ∧ v.covers m = true ∧ live s i v = true
+  · obtain ⟨i, v, hv, hc, hl⟩ := hL
+    left
+    refine ⟨?_, ?_⟩
+    · have hle := length_le_one (onLive_nodup s m) (by
+        intro a ha b hb
+        obtain ⟨va, hva, hca, hla⟩ := mem_onLive.1 ha
+        obtain ⟨vb, hvb, hcb, hlb⟩ := mem_onLive.1 hb
+        by_cases e : a = b
+        · exact e
+        · have := hi.not_both_live hva hvb e (overlaps_of_covers hca hcb) hla
+          rw [hlb] at this; cases this)
+      have hmem : i ∈ onLive s m := mem_onLive.2 ⟨v, hv, hc, hl⟩
+      have : (onLive s m).length ≠ 0 := by
+        intro e; rw [List.length_eq_zero_iff] at e; rw [e] at hmem; cases hmem
+      omega
+    · cases ho : openDeferral s m
+      · rfl
+      · have := hi.open_not_live ho hv hc; rw [hl] at this; cases this
+  · right
+    have hnil : onLive s m = [] := by
+      cases e : onLive s m with
+      | nil => rfl
+      | cons a T =>
+        exfalso
+        have : a ∈ onLive s m := by rw [e]; simp
+        obtain ⟨va, hva, hca, hla⟩ := mem_onLive.1 this
+        exact hL ⟨a, va, hva, hca, hla⟩
+    refine ⟨hnil, ?_⟩
+    by_cases hcov : ∃ i v, inv? s i = some v ∧ v.covers m = true
+    · obtain ⟨i, v, hv, hc⟩ := hcov
+      right
+      have hl : live s i v = false := by
+        cases hl : live s i v
+        · rfl
+        · exact absurd ⟨i, v, hv, hc, hl⟩ hL
+      obtain ⟨hf, ho⟩ := live_eq_false.1 hl
+      simp only [toBillAgain, List.any_eq_true, Prod.exists, Bool.and_eq_true, mem_numbered]
+      exact ⟨i, v, hv, hc, uncollected_iff.2 ⟨v, hv, hf, ho⟩⟩
+    · left
+      have hd : s.deferred m ≠ .no := by
+        intro hd
+        simp only [hd, bne_self_eq_false, Bool.false_or, List.any_eq_true] at htouch
+        obtain ⟨v, hv, hc⟩ := htouch
+        obtain ⟨k, hk⟩ := List.mem_iff_getElem?.1 hv
+        exact hcov ⟨k + 1, v, by rw [inv?_eq_some]; simpa using hk, hc⟩
+      have h0 : s.defInv m = 0 := by
+        cases e : s.defInv m with
+        | zero => rfl
+        | succ n =>
+          exfalso
+          obtain ⟨v, hv, hc⟩ := hi.defSome m hd (by rw [e]; simp)
+          exact hcov ⟨_, v, hv, hc⟩
+      exact openDeferral_iff.2 ⟨hd, .inl h0⟩
+
+/-- The payments Mollie has collected for month `m`. -/
+def settledPays (s : State) (m : Nat) : List Nat :=
+  (List.range' 1 s.payments.length).filter fun p =>
+    match pay? s p with
+    | some q => q.st == .paid && ((inv? s q.inv).map (·.covers m)).getD false
+    | none => false
+
+/-- The invoices for month `m` paid by credit alone. -/
+def creditPaid (s : State) (m : Nat) : List Nat :=
+  (List.range' 1 s.invoices.length).filter fun i =>
+    match inv? s i with
+    | some v => v.covers m && v.status == .paid && v.amount == 0
+    | none => false
+
+/-- No month is paid twice: by two payments, or by a payment and credit. -/
+def PaidOnce (s : State) : Prop := ∀ m, (settledPays s m).length + (creditPaid s m).length ≤ 1
+
+/-- The paid payments for a month are those whose invoice holds it. -/
+theorem mem_settledPays {s : State} {m p : Nat} :
+    p ∈ settledPays s m ↔ ∃ q v, pay? s p = some q ∧ q.st = .paid ∧ inv? s q.inv = some v ∧
+      v.covers m = true := by
+  unfold settledPays
+  rw [List.mem_filter, List.mem_range']
+  constructor
+  · rintro ⟨_, h⟩
+    split at h
+    · rename_i q hq
+      cases hv : inv? s q.inv with
+      | none => rw [hv] at h; simp at h
+      | some v => rw [hv] at h; simp at h; exact ⟨q, v, hq, h.1, hv, h.2⟩
+    · cases h
+  · rintro ⟨q, v, hq, hst, hv, hc⟩
+    have := pay?_lt hq
+    refine ⟨⟨p - 1, by omega, by omega⟩, ?_⟩
+    rw [hq]; simp [hv, hst, hc]
+
+/-- The invoices paid by credit for a month hold it, are paid, and charge nothing. -/
+theorem mem_creditPaid {s : State} {m i : Nat} :
+    i ∈ creditPaid s m ↔ ∃ v, inv? s i = some v ∧ v.covers m = true ∧ v.status = .paid ∧
+      v.amount = 0 := by
+  unfold creditPaid
+  rw [List.mem_filter, List.mem_range']
+  constructor
+  · rintro ⟨_, h⟩
+    split at h
+    · rename_i v hv; simp at h; exact ⟨v, hv, h.1.1, h.1.2, h.2⟩
+    · cases h
+  · rintro ⟨v, hv, hc, hst, ha⟩
+    have := inv?_lt hv
+    refine ⟨⟨i - 1, by omega, by omega⟩, ?_⟩
+    rw [hv]; simp [hc, hst, ha]
+
+/-- Two invoices that hold a common month and are not dead are the same. -/
+theorem MInv.same_of_covers {P : Params} {c : Int} {s : State} (h : MInv P c s) {i j m : Nat}
+    {v w : Invoice} (hv : inv? s i = some v) (hw : inv? s j = some w) (hcv : v.covers m = true)
+    (hcw : w.covers m = true) (nv : ¬ Dead s i v) (nw : ¬ Dead s j w) : i = j := by
+  rcases Nat.lt_trichotomy i j with hlt | e | hlt
+  · exact absurd (h.dead i v j w hv hw hlt (overlaps_of_covers hcv hcw)) nv
+  · exact e
+  · exact absurd (h.dead j w i v hw hv hlt (overlaps_of_covers hcw hcv)) nw
+
+/-- **Paid once.** In every reachable state, for any number of months, invoices and payments, no
+month is paid by two payments, or by a payment and by credit. -/
+theorem paidOnce_invariant (h : Reachable P c s) : PaidOnce s := by
+  have hi := minv_reachable h
+  intro m
+  have paidND : ∀ p q i v, pay? s p = some q → q.st = .paid → q.inv = i → inv? s i = some v →
+      ¬ Dead s i v := by
+    intro p q i v hq hst hqi _ hd
+    have := hd.2.2.2 p q hq hqi; rw [hst] at this; cases this
+  have creditND : ∀ i v, inv? s i = some v → v.status = .paid → ¬ Dead s i v := by
+    intro i v _ hst hd; have := hd.1; rw [hst] at this; cases this
+  have hS : (settledPays s m).length ≤ 1 := by
+    refine length_le_one (List.Nodup.sublist List.filter_sublist (List.nodup_range' 1)) ?_
+    intro a ha b hb
+    obtain ⟨qa, va, hqa, hsa, hva, hca⟩ := mem_settledPays.1 ha
+    obtain ⟨qb, vb, hqb, hsb, hvb, hcb⟩ := mem_settledPays.1 hb
+    have e := hi.same_of_covers hva hvb hca hcb (paidND a qa _ va hqa hsa rfl hva)
+      (paidND b qb _ vb hqb hsb rfl hvb)
+    rw [← e] at hvb; rw [hva] at hvb; cases hvb
+    have hnfa : qa.st ≠ .failed := by rw [hsa]; simp
+    have hnfb : qb.st ≠ .failed := by rw [hsb]; simp
+    by_cases hp0 : va.pay = 0
+    · exact hi.onlyPay a qa b qb va hqa hqb e hva hp0
+    · rw [← hi.followed a qa va hqa hnfa hva hp0]
+      exact hi.followed b qb va hqb hnfb (e ▸ hva) hp0
+  have hC : (creditPaid s m).length ≤ 1 := by
+    refine length_le_one (List.Nodup.sublist List.filter_sublist (List.nodup_range' 1)) ?_
+    intro a ha b hb
+    obtain ⟨va, hva, hca, hsa, _⟩ := mem_creditPaid.1 ha
+    obtain ⟨vb, hvb, hcb, hsb, _⟩ := mem_creditPaid.1 hb
+    exact hi.same_of_covers hva hvb hca hcb (creditND a va hva hsa) (creditND b vb hvb hsb)
+  have hboth : settledPays s m = [] ∨ creditPaid s m = [] := by
+    cases e1 : settledPays s m with
+    | nil => exact .inl rfl
+    | cons a T =>
+      right
+      cases e2 : creditPaid s m with
+      | nil => rfl
+      | cons b U =>
+        exfalso
+        have ha : a ∈ settledPays s m := by rw [e1]; simp
+        have hb : b ∈ creditPaid s m := by rw [e2]; simp
+        obtain ⟨qa, va, hqa, hsa, hva, hca⟩ := mem_settledPays.1 ha
+        obtain ⟨vb, hvb, hcb, hsb, hab⟩ := mem_creditPaid.1 hb
+        have e := hi.same_of_covers hva hvb hca hcb (paidND a qa _ va hqa hsa rfl hva)
+          (creditND b vb hvb hsb)
+        exact (hi.zeroAmount b vb hvb hab).2.2 a qa hqa e
+  rcases hboth with e | e <;> rw [e] <;> simp <;> omega
+
+/-- A failed invoice nothing collects, one of whose months is on an invoice that counts: its credit
+should be back on the account. -/
+def superseded (s : State) (i : Nat) (v : Invoice) : Bool :=
+  uncollected s i && (numbered s).any fun (j, w) =>
+    w.first ≤ v.last && v.first ≤ w.last && live s j w
+
+/-- Credit is never created or lost: the account, plus what the invoices hold, except a superseded
+invoice, is the credit the customer started with. -/
+def CreditKept (s : State) (c : Int) : Prop :=
+  s.credit + ((((numbered s).filter fun x => !superseded s x.1 x.2).map fun x => x.2.credit).sum : Nat)
+    = c
+
+/-- Leaving out elements that add zero keeps a sum. -/
+theorem sum_filter_zero {α : Type} (L : List α) (g : α → Bool) (f : α → Nat)
+    (h : ∀ x ∈ L, g x = true → f x = 0) :
+    ((L.filter fun x => !g x).map f).sum = (L.map f).sum := by
+  induction L with
+  | nil => rfl
+  | cons x L ih =>
+    have ih' := ih (fun y hy => h y (List.mem_cons_of_mem _ hy))
+    cases hg : g x
+    · simp [hg, ih']
+    · simp [hg, ih', h x (by simp) hg]
+
+/-- **Credit is kept.** In every reachable state, for any number of months and bills, the account's
+credit plus what the invoices hold (but not superseded ones) is what the customer started with. -/
+theorem creditKept_invariant (h : Reachable P c s) : CreditKept s c := by
+  have hi := minv_reachable h
+  unfold CreditKept
+  rw [sum_filter_zero]
+  · have : ((numbered s).map fun x => x.2.credit) = s.invoices.map Invoice.credit := by
+      rw [← numbered_map_snd, List.map_map]; rfl
+    rw [this]; exact hi.sum
+  · rintro ⟨i, v⟩ hx hs
+    have hv := mem_numbered.1 hx
+    simp only [superseded, Bool.and_eq_true, List.any_eq_true, Prod.exists, mem_numbered,
+      decide_eq_true_eq] at hs
+    obtain ⟨hu, j, w, hw, ⟨h1, h2⟩, hl⟩ := hs
+    obtain ⟨v', hv', hf, hoc⟩ := uncollected_iff.1 hu
+    rw [hv] at hv'; cases hv'
+    have hli : live s i v = false := live_eq_false.2 ⟨hf, hoc⟩
+    rcases Nat.lt_trichotomy i j with hlt | e | hlt
+    · exact (hi.dead i v j w hv hw hlt ⟨h1, h2⟩).2.2.1
+    · subst e; rw [hv] at hw; cases hw; rw [hli] at hl; cases hl
+    · have := (hi.dead j w i v hw hv hlt ⟨h2, h1⟩).not_live
+      rw [this] at hl; cases hl
+
+/-- Bill `m` can act: it is finished, on no invoice that counts, not deferred or a later month is
+billed, and there is something to bill. One of Bill's four outcomes is then a step
+(`canBill_step`). -/
+def CanBill (P : Params) (s : State) (m : Nat) : Prop :=
+  m < s.now ∧ existing s m = false ∧ (s.deferred m = .no ∨ laterBilled s m = true) ∧
+    0 < P.amt m + amtOf P (openDefs s m)
+
+/-- When Bill `m` can act, it adopts lost payments, refuses, defers or invoices. -/
+theorem canBill_step {P : Params} {s : State} {m : Nat} (h : CanBill P s m) :
+    (∃ choose, Step P s (adopt s (lost s (replaced s m (openDefs s m))) choose)) ∨
+    Step P s (refuse P s m (openDefs s m)) ∨ Step P s (deferAs s m .auto) ∨
+    ∃ o, Step P s (invoice P s m (openDefs s m) (replaced s m (openDefs s m)) o) := by
+  obtain ⟨hm, hex, hd, hpos⟩ := h
+  by_cases hl : lost s (replaced s m (openDefs s m)) = []
+  · by_cases hg : gap P m (openDefs s m) = []
+    · cases hdf : defers P s m (openDefs s m)
+      · exact .inr (.inr (.inr ⟨.created, .billInvoices s m .created hm hex hd hl hpos hg hdf⟩))
+      · exact .inr (.inr (.inl (.billDefers s m hm hex hd hl hpos hg hdf)))
+    · exact .inr (.inl (.billRefuses s m hm hex hd hl hpos hg))
+  · refine .inl ⟨fun i => (lostPays s i).headD 0, .billAdopts s m _ hm hex hd hl ?_⟩
+    intro i hi
+    obtain ⟨_, _, _, _, _, hne⟩ := mem_lost.1 hi
+    cases e : lostPays s i with
+    | nil => exact absurd e hne
+    | cons a T => simp
+
+/-- No deferred month is left with nothing to bill it: once a later month is billed, Bill of the
+month itself can act. -/
+def DeferralBillable (P : Params) (s : State) : Prop :=
+  ∀ d, openDeferral s d = true → laterBilled s d = true → CanBill P s d
+
+/-- **Deferrals stay billable.** In every reachable state, a deferral that is open while a later
+month is billed can be billed by itself. -/
+theorem deferralBillable_invariant (h : Reachable P c s) : DeferralBillable P s := by
+  have hi := minv_reachable h
+  intro d ho hlb
+  have hd := (openDeferral_iff.1 ho).1
+  obtain ⟨hdn, ha⟩ := hi.defMonth d hd
+  refine ⟨hdn, ?_, .inr hlb, by omega⟩
+  cases hex : existing s d
+  · rfl
+  · obtain ⟨i, v, hv, hc, hl⟩ := existing_iff.1 hex
+    have := hi.open_not_live ho hv hc
+    rw [hl] at this; cases this
 
 end ZektorVerified.Processes.BillingDeferrals
