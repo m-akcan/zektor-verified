@@ -5,9 +5,9 @@ Parts of the Zektor backend, proven correct in Lean 4 and callable from C#.
 ## At a glance
 
 What is proven in Lean, what is only checked another way, and what is open, by the part of Zektor
-it covers. Every proven function is also run against the backend's own C# on random inputs (20,000
-cases per property), on every backend change. A process can't be called that way: its Lean model
-names the backend method each step stands for.
+it covers. The proven billing, storage and IP functions are also run against the backend's own C# on
+random inputs (20,000 cases per property), on every backend change. A process can't be called that
+way: its Lean model names the backend method each step stands for.
 
 ![What is proven in Lean, and what is open](docs/proof-map.svg)
 

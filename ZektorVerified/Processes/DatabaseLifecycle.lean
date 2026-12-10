@@ -359,7 +359,7 @@ theorem deletedNeverLive_invariant {s : State} (h : Reachable code s) : DeletedN
   | init => simp [DeletedNeverLive, init]
   | step _ hst ih => exact deletedNeverLive_step rfl rfl ih hst
 
-/-! ## Maintenance always ends -/
+/-! ## Maintenance always has its job -/
 
 /-- What holds in every reachable state, whatever the guards. -/
 structure MInv (s : State) : Prop where
