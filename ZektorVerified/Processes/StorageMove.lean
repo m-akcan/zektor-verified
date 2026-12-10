@@ -713,16 +713,19 @@ theorem HeldInv.step {s t : State} (h : HeldInv s) (hst : Step fixed s t) : Held
     unfold HeldInv; simp [(h1 ho).2]
   | _ => exact HeldInv.congr (by sm_simp) h
 
+/-- Who holds maintenance stays straight in every reachable state, with the fix. -/
+theorem heldInv_reachable {c : Cls} {e : Bool} {s : State} (h : Reachable fixed c e s) :
+    HeldInv s := by
+  induction h with
+  | init => simp [HeldInv, init]
+  | step _ hst ih => exact ih.step hst
+
 /-- **Maintenance another change holds stays (with the fix).** If a finish or a rollback ends only
 the maintenance its own move started, another change's maintenance is never ended by a move:
 `MaintenanceHeld` holds in every reachable state. -/
 theorem maintenanceHeld_fixed {c : Cls} {e : Bool} {s : State} (h : Reachable fixed c e s) :
-    MaintenanceHeld s := by
-  have : HeldInv s := by
-    induction h with
-    | init => simp [HeldInv, init]
-    | step _ hst ih => exact ih.step hst
-  exact fun ho => (this.1 ho).1
+    MaintenanceHeld s :=
+  fun ho => ((heldInv_reachable h).1 ho).1
 
 
 /-! ## One move at a time -/
@@ -1262,7 +1265,7 @@ theorem Cl.remove {v : View} (h : Cl v) {x : Body} (hk : Keep v x) (hp : v.primN
   · have := hk.2 hkn
     rw [hkn] at hp
     have hck : v.checked = false := h.notChecked this.1
-    simp only [View.removeOther, ↓reduceIte]
+    simp only [View.removeOther]
     refine ⟨⟨fun hx => (by simp_all), fun _ => ⟨this.1, this.2.1⟩⟩,
       ⟨fun hx => absurd this.2.1 hx, fun hx => (by simp_all), fun hx => (by simp_all)⟩,
       fun hx => ?_, h.podBound, fun hx => absurd rfl hx, fun hr => ?_, h.encIff, h.encRow,
@@ -1592,7 +1595,7 @@ theorem Inv.step {G : Guards} {s t : State} (hA : ActInv s) (hI : Inv s) (hst : 
     have hto : x.to = s.v.rowTo := hg.2 (by rw [hpc]; decide)
     have hrec := hcl.record hn hc hto
     cases ok <;> cases ap <;>
-      simp only [Bool.false_eq_true, Bool.or_false, Bool.or_true, Bool.false_or, ↓reduceIte]
+      simp only [Bool.false_eq_true, Bool.or_false, Bool.or_true, ↓reduceIte]
     · exact inv_failed hone hb (fun _ => rfl) hcl
     · exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) hrec
     · refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) hrec ⟨?_, fun _ => hto⟩
@@ -1723,5 +1726,91 @@ theorem inv_reachable {G : Guards} {c : Cls} {e : Bool} {s : State} (h : Reachab
   induction h with
   | init => exact inv_init c e
   | step hr hst ih => exact ih.step (actInv_reachable hr) hst
+
+
+/-! ## The rules that hold -/
+
+/-- **The primary always has its data.** In every reachable state the primary is the new
+instance, ready and streaming, or the old one, running on its bound volume: no step (a failed one,
+a failover, a restart, a reconcile) leaves the database with a primary on nothing. -/
+theorem primaryAlive_invariant {G : Guards} {c : Cls} {e : Bool} {s : State}
+    (h : Reachable G c e s) : PrimaryAlive s.v :=
+  (inv_reachable h).1.alive
+
+/-- **Nothing is deleted before the new copy is the verified primary.** In every reachable state
+the old volume is given up (released) only while the new instance is the primary and ready, and
+deleted (S13, or a Delete policy) only after S11's checks passed with the new instance as the
+settled primary and the old one removed. -/
+theorem oldKeptUntilVerified_invariant {G : Guards} {c : Cls} {e : Bool} {s : State}
+    (h : Reachable G c e s) : OldKeptUntilVerified s.v :=
+  (inv_reachable h).1.kept
+
+/-- **Encrypted stays encrypted, on record and in the cluster.** Once a database is on record in
+the encrypted dataset, in every reachable state its record and its cluster's class stay the
+encrypted dataset and any new instance is made there: the plan refuses a move off it, a rollback
+goes back only to where the move came from, and S8 writes only the plan row's class. -/
+theorem encKept_invariant {G : Guards} {c : Cls} {e : Bool} {s : State}
+    (h : Reachable G c e s) : EncKept s.v :=
+  (inv_reachable h).1.enc
+
+/-- **A rollback has the database on its old storage.** In every reachable state a rollback past
+its scale-down has one instance, the old one, settled, the primary, on its bound volume, on the
+class on record, which is the class the move came from. -/
+theorem failedLeavesOld_invariant {G : Guards} {c : Cls} {e : Bool} {s : State}
+    (h : Reachable G c e s) : FailedLeavesOld s := by
+  intro b x hb hpc
+  have hg := (inv_reachable h).2 b x hb
+  have hs := hg.1
+  unfold Sit at hs
+  rcases hpc with hpc | hpc | hpc <;> rw [hpc] at hs <;> exact hs
+
+/-- **A finishing move matches its record.** In every reachable state a move from S12 on has
+passed S11's checks (one instance, settled, the one that stays the primary, on the class moved to)
+and the class on record is the class moved to. -/
+theorem recordMatches_invariant {G : Guards} {c : Cls} {e : Bool} {s : State}
+    (h : Reachable G c e s) : RecordMatches s := by
+  intro b x hb hpc
+  have hg := (inv_reachable h).2 b x hb
+  have hs := hg.1
+  unfold Sit at hs
+  rcases hpc with hpc | hpc | hpc <;> rw [hpc] at hs <;> exact ⟨hs.1, hs.2.1⟩
+
+/-- **A finished move leaves one instance on its record's class.** When a move's run finishes
+(`done`), the cluster it leaves has one instance, the primary, settled, on its bound volume, on the
+class on record, which is the class moved to. -/
+theorem done_leavesOneInstance {G : Guards} {c : Cls} {e : Bool} {s : State}
+    (h : Reachable G c e s) {b : Slot} {x : Body} (hb : s.body b = some x) (hpc : x.pc = .done) :
+    let w := s.v.settle x.keepNew
+    w.primNew = false ∧ w.settled = true ∧ w.newSt = .none ∧ w.oldPod = true ∧
+      w.oldPv = .bound ∧ w.oldCls = w.recCls ∧ w.recCls = x.to := by
+  have hs := ((inv_reachable h).2 b x hb).1
+  unfold Sit at hs; rw [hpc] at hs
+  obtain ⟨⟨v1, v2, v3, v4⟩, hr, _⟩ := hs
+  cases hk : x.keepNew
+  · have := v4 hk
+    simp only [View.settle, Bool.false_eq_true, ↓reduceIte]
+    rw [hk] at v2
+    exact ⟨v2, v1, this.1, this.2.1, this.2.2.1, by rw [this.2.2.2, hr], hr⟩
+  · have := v3 hk
+    simp only [View.settle, ↓reduceIte]
+    exact ⟨trivial, v1, trivial, trivial, trivial, by rw [this.2.2.2, hr], hr⟩
+
+/-- **A rollback ends on the old storage, serving (with the fix).** When a rollback's last step
+runs, the database is on its old storage as `failedLeavesOld_invariant` says, and the status it
+writes is Active unless another change holds the database in maintenance. -/
+theorem rollback_endsServing_fixed {c : Cls} {e : Bool} {s : State}
+    (h : Reachable fixed c e s) {b : Slot} {x : Body} (hb : s.body b = some x) (hpc : x.pc = .rbStatus) :
+    OnOld s.v x ∧ (endStatus fixed s = .active ∨ s.other = true) := by
+  refine ⟨failedLeavesOld_invariant h b x hb (.inr (.inr hpc)), ?_⟩
+  obtain ⟨_, _, h3⟩ := heldInv_reachable h
+  unfold endStatus fixed
+  cases hs : s.status <;> cases hd : s.held <;> simp_all
+
+/-- **A rollback in the code always writes Active.** The code's rollback ends maintenance
+whenever the status is maintenance: Active even over another change's maintenance
+(`maintenanceHeld_breaks_atStart`, `maintenanceHeld_breaks_byRecovery`). -/
+theorem rollback_endsActive_code (s : State) : endStatus code s = .active := by
+  unfold endStatus code
+  cases s.status <;> simp
 
 end ZektorVerified.Processes.StorageMove
