@@ -413,7 +413,8 @@ def MonthAccountedAsWorded (P : Params) (s : State) : Prop :=
 
 /-! ## Frames: what a step leaves alone -/
 
-/-- A webhook settling an invoice leaves the refusal and deletion flags alone. -/
+/-- A webhook changes only invoices, the case and the mandate: not the month, credit, payments,
+deferrals, or the refusal and deletion flags. -/
 theorem settle_frame (s : State) (i p : Nat) (rec : Invoice) (stored : Bool) :
     (settle s i p rec stored).now = s.now ∧ (settle s i p rec stored).credit = s.credit ∧
     (settle s i p rec stored).payments = s.payments ∧
@@ -429,7 +430,8 @@ theorem settle_frame (s : State) (i p : Nat) (rec : Invoice) (stored : Bool) :
       · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- A bill that invoices leaves the refusal and deletion flags alone. -/
+/-- A bill that invoices keeps the month, the deferrals and the refusal and deletion flags, and
+records the new invoice as where its deferrals were billed. -/
 theorem invoice_frame (P : Params) (s : State) (m : Nat) (D R : List Nat) (o : Outcome) :
     (invoice P s m D R o).now = s.now ∧ (invoice P s m D R o).deferred = s.deferred ∧
     (invoice P s m D R o).wrongRefusal = s.wrongRefusal ∧
