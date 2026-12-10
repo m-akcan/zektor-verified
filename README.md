@@ -22,8 +22,8 @@ Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 245 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 245) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 21 need none |
+| `lake build` (every proof) | 272 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 272) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 21 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -232,6 +232,50 @@ then undone. Left out:
 - Reminders.
 - The save of the instance id after `CreateInstance` (one step here).
 - A process that dies mid-claim.
+
+`ZektorVerified/Processes/MajorUpgrade.lean`: one single-copy database moved from PostgreSQL
+16/17 to 18 in place, as the backend's TLA+ model `verification/major-upgrade` describes it. It
+covers what Zektor has on record and what the cluster really has, the job step by step, CNPG's
+`pg_upgrade`, the nightly backup, other changes, the daily delete of the old archive, a restore
+from before the upgrade, and the admin. TLC checks at most two requests and one backend restart.
+Here there are any number of requests, and the backend may restart (Hangfire runs the job again)
+any number of times, at any step. With the index on running and stuck rows
+(`ux_instance_upgrade_open`):
+
+| Theorem | Says |
+|---|---|
+| `oldKeptUntilVerified_invariant` | The archive from before the upgrade is deleted only once the new archive holds a backup of 18. |
+| `primaryOrWindow_invariant` | Without a primary serving, the database is in maintenance: the upgrade's window, or a stuck upgrade that was announced. |
+| `failedLeavesOld_invariant` | An upgrade reported as rolled back left 16/17 running on its own data, and on record. |
+| `archivesDontMix_invariant` | A primary writes into its own version's archive; every backup is recorded where it went, and that archive holds its version. |
+| `oneAtATime_invariant` | At most one job acts on the database, however many requests and restarts. |
+| `recordMatchesCluster_invariant` | Outside maintenance, the image and archive on record are the cluster's. |
+| `restoreReadsKeptArchive_invariant` | A restore of a backup from before the upgrade never reads an archive being deleted or gone. |
+| `stuckHeld_invariant` | A stuck upgrade leaves the database in maintenance. |
+| `oneAtATime_breaks_withoutIndex` | Without the index, two requests both save a running row and both jobs head for their backup, in six steps. |
+
+All eight rest on one invariant (`Inv`):
+- At most one row is running or stuck.
+- A running row's job is at a step whose situation (`Sit`) matches the record and the cluster.
+  For example, at its start after a restart it has 16/17 on record and running, 18 in the
+  manifest, or (rolling back) 18 failed or 16/17 deployed.
+- ACTIVE means a primary, the record matching the cluster, and no open row.
+- The delete's mark is set exactly while it runs or once it is done.
+
+Each step names the method it models (`MajorUpgradeService.StartAsync`, `RunAsync`, `ApplyAsync`,
+`RollBackAsync`, `ResolveStuckAsync`, `DeleteExpiredArchivesAsync`). The model follows the code
+where it says more than the TLA+ model:
+- An admin can resolve a stuck upgrade while its job is still reporting; the code doesn't wait.
+- Reporting after the final save is best effort, so `FinishThenThrows` and
+  `RollbackDoneThenThrows` are the same steps as `finishBackupFails` and `rollbackDone`.
+
+Left out:
+- High availability, the trial pool, PostGIS and image families, which `PlanAsync` refuses.
+- Our own database failing twice in a row.
+- An admin who reads the cluster wrong (the resolve assumes they see a primary).
+- WAL purge.
+- Extension updates.
+- Timing.
 
 ## How it reaches C#
 
