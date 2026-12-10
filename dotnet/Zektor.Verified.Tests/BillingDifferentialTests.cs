@@ -2,7 +2,9 @@ using System.Globalization;
 using FsCheck;
 using FsCheck.Fluent;
 using FsCheck.Xunit;
+using RedisBaaS.Entities;
 using RedisBaaS.Services;
+using RedisBaaS.Services.Billing;
 using Zektor.Verified;
 using Xunit;
 
@@ -166,6 +168,85 @@ public class BillingDifferentialTests
     [Property(MaxTest = Runs)]
     public Property VatFromGross_AgreesWithBackend() => Prop.ForAll(Arb.From(Grosses), x =>
         Cents(BillingArithmetic.VatFromGross(x.Gross / 100m, RateString(x.Rate))) == VerifiedBilling.VatFromGross(x.Gross, x.Rate));
+
+    // ---- 5. storage above the plan ----
+
+    private static readonly DateTime PeriodStart = new(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>
+    /// GB above the plan as StorageAbovePlanAsync gives them: mostly a few, sometimes none, up to
+    /// what the largest pools hold.
+    /// </summary>
+    private static readonly Gen<int> AboveGb =
+        Gen.Frequency((1, Gen.Constant(0)), (6, Gen.Choose(1, 50)), (3, Gen.Choose(1, 20_000)));
+
+    /// <summary>One stretch of a period, whole seconds from its start, as StorageStretch keeps it; a fifth the whole period.</summary>
+    private record StorageCase(int AboveGb, int Copies, DateTime Start, DateTime End, decimal Period, ulong Rate);
+
+    private static readonly Gen<StorageCase> StorageCases =
+        from days in Gen.Elements(28, 29, 30, 31)
+        let seconds = days * 86_400 - 1
+        from whole in Gen.Frequency((1, Gen.Constant(true)), (4, Gen.Constant(false)))
+        from a in Gen.Choose(0, seconds)
+        from b in Gen.Choose(0, seconds)
+        from above in AboveGb
+        from copies in Gen.Choose(1, 3)
+        from rate in Rate
+        let lo = whole ? 0 : Math.Min(a, b)
+        let hi = whole ? seconds : Math.Max(a, b)
+        select new StorageCase(above, copies, PeriodStart.AddSeconds(lo), PeriodStart.AddSeconds(hi),
+            (decimal)TimeSpan.FromSeconds(seconds).TotalHours, rate);
+
+    private static PostgresInstance Database(int copies) => new() { Status = "active", Name = "db", Copies = copies };
+
+    /// <summary>
+    /// A stretch of storage above the plan, as StorageLines prices it (StorageCostExact, per copy)
+    /// and InvoicePlanner's AppendLines rounds it, against Lean's <c>storageStretchGross</c>: the
+    /// plan's proration at €0.15 a GB.
+    /// </summary>
+    [Property(MaxTest = Runs)]
+    public Property StorageStretch_AgreesWithBackend() => Prop.ForAll(Arb.From(StorageCases), s =>
+    {
+        var stretch = new BillingPricing.StorageStretch(s.Start, s.End, s.AboveGb, false, true);
+        var lines = BillingPricing.StorageLines(Database(s.Copies), [stretch], s.Period);
+        var backend = lines.Count == 0 ? 0UL : Cents(BillingArithmetic.ApplyVat(lines.Sum(l => l.ExactNet), RateString(s.Rate)).Gross);
+        var lean = VerifiedBilling.StretchGross(15 * (ulong)s.AboveGb, (ulong)s.Copies, Units(stretch.Hours), Units(s.Period), s.Rate);
+        return backend == lean && (lines.Count == 0) == (s.AboveGb == 0);
+    });
+
+    /// <summary>A month of storage above the plan, as several stretches of different sizes.</summary>
+    private record StorageMonth(int Copies, decimal Period, ulong Rate, BillingPricing.StorageStretch[] Stretches);
+
+    private static readonly Gen<StorageMonth> StorageMonths =
+        from days in Gen.Elements(28, 29, 30, 31)
+        let seconds = days * 86_400 - 1
+        from n in Gen.Choose(1, 4)
+        from cuts in Gen.ArrayOf(Gen.Choose(0, seconds), n - 1)
+        from sizes in Gen.ArrayOf(Gen.Choose(1, 2_000), n)
+        from copies in Gen.Choose(1, 3)
+        from rate in Rate
+        let bounds = cuts.Order().Prepend(0).Append(seconds).ToArray()
+        select new StorageMonth(copies, (decimal)TimeSpan.FromSeconds(seconds).TotalHours, rate,
+            Enumerable.Range(0, n).Select(i => new BillingPricing.StorageStretch(
+                PeriodStart.AddSeconds(bounds[i]), PeriodStart.AddSeconds(bounds[i + 1]), sizes[i], false, i == n - 1)).ToArray());
+
+    /// <summary>
+    /// A database's storage lines, one per stretch of the same size, rounded as one group and split
+    /// as AppendLines does (it is a local function there, so its two calls are made here), against
+    /// Lean's group arithmetic with €0.15 a GB as each stretch's price.
+    /// </summary>
+    [Property(MaxTest = Runs)]
+    public Property StorageLines_AgreeWithBackend() => Prop.ForAll(Arb.From(StorageMonths), m =>
+    {
+        var nets = BillingPricing.StorageLines(Database(m.Copies), m.Stretches, m.Period).Select(l => l.ExactNet).ToList();
+        var gross = BillingArithmetic.ApplyVat(nets.Sum(), RateString(m.Rate)).Gross;
+        var lines = BillingArithmetic.AllocateRounded(nets, gross).Select(Cents).ToList();
+
+        var stretches = m.Stretches.Select(s => (15 * (ulong)s.AboveGb, Units(s.Hours))).ToList();
+        var lean = VerifiedBilling.Group(m.Rate, Units(m.Period), (ulong)m.Copies, stretches);
+        return Cents(gross) == lean.Gross &&
+               SameUpToTies(lines, lean.Lines, VerifiedBilling.GroupTies(m.Rate, Units(m.Period), (ulong)m.Copies, stretches));
+    });
 
     // ---- examples ----
 
