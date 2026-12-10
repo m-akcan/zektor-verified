@@ -25,8 +25,8 @@ Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 427 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 427) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 48 need none |
+| `lake build` (every proof) | 454 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 454) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 56 need none |
 | Differential tests against the backend's C# | 39 of 39 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
