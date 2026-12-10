@@ -13,8 +13,9 @@ names the backend method each step stands for.
 
 Every process the backend model-checks with TLA+ (a billing month, deferred months and dunning,
 a database's lifecycle, free trials, the major upgrade, HA databases) is also proven in Lean, for
-any number of requests, months, restarts or databases where TLC checks a few. Storage moves,
-which the backend doesn't model-check yet, are modelled here from the code. Capacity has
+any number of requests, months, restarts or databases where TLC checks a few. Storage and
+server moves are modelled here from the code, for their safety; the backend's TLA+ models of
+them (`verification/storage-move/`, `verification/server-move/`) take the "eventually" side. Capacity has
 concurrency tests on a real Postgres, and the permission matrix is tested exhaustively (5,031
 combinations).
 
@@ -24,8 +25,8 @@ Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 394 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 394) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 47 need none |
+| `lake build` (every proof) | 423 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 423) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 48 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -343,8 +344,8 @@ Left out:
 `ZektorVerified/Processes/StorageMove.lean`: an admin's storage move (`StorageMoveService`,
 `Services/StorageMove/*`): a database moved inside its own CNPG cluster onto the class its node
 gives new volumes, from the node's disk onto its ZFS pool or from the pool's plain dataset into its
-encrypted one. The backend has no TLA+ model of it; this one is read from the code and
-`docs/ops/storage-pool-move.md`. It keeps the record (status, the class `PoolClasses.Recorded`
+encrypted one. It is read from the code and `docs/ops/storage-pool-move.md`; the backend's TLA+
+model `verification/storage-move/` takes the liveness this one leaves out. It keeps the record (status, the class `PoolClasses.Recorded`
 reads, the plan row, the actions) apart from the cluster (its storage class, the old and the new
 instance with their classes, the old volume and its reclaim policy, the primary, whether a
 switchover settled, the node's encryption). Steps S1–S13, the reconcile, the rollback and the
@@ -409,6 +410,62 @@ Left out:
 - What the manual removal of a released volume does beyond clearing it.
 - The rollback's best-effort steps leaving the cluster's class or the volume's policy behind.
 - How long anything takes (S9's 600 s wait for the rejoin, the stale-action cut-off).
+
+`ZektorVerified/Processes/ServerMove.lean`: an admin's server move (`ServerMoveService`): a
+database moved to another server, which is a separate k3s cluster, so the copy is recovered on the
+target from the database's own archive after the original was stopped, its last WAL archived and
+it hibernated. It keeps the record (status, the server on record, `CapacityHeld`, the class, the
+target's reservation, each server's counter, the actions) apart from what runs (the original, the
+copy with its class, the edge route, whether the copy took writes, the target's encryption). Each
+`await` that changes something is a step, and every step that can fail is a branch; the
+put-back is one step per stage it undoes; a restart can cut any run off (Hangfire runs it again
+from its check); a deletion (a customer's, or dunning's) and its job can come at any time.
+`Guards` picks the code (`code`), the code before #439 (`before439`), and the fix below
+(`fixed`). For any number of requests, failures, restarts and deletions:
+
+| Theorem | Says |
+|---|---|
+| `oneMove` | A job whose check passes finds no run under way: two moves of one database never run at once, also when two requests race, or a cut-off run's job comes again. |
+| `capExact_invariant` | Each server's counter is exactly the database's share there: the server on record's while `CapacityHeld`, plus the target's reservation. Nothing booked or freed twice. |
+| `neverBothMissing_invariant` | Until the database is deleted, the server on record is booked, and so is the target while a copy is on it: the target is booked before the copy is made, the source freed only in the save that puts the target on record. |
+| `sourceFreedAfter_invariant` | Until the database is deleted, nothing booked on the source means the target is on record, its copy ready and routed. |
+| `oldKept_invariant` | Until the database is deleted, the original is gone only once the target is on record, its copy ready and routed. |
+| `copyKept_fixed` | With the stage Routed as soon as `SetRoute` returns, a copy that is on record, routed to, or took writes is ready: no put-back deletes it. |
+| `encKept_invariant` | Since #439, a database on record as encrypted has any copy encrypted. |
+| `encRec`, `encStays` | Since #439, a database on the encrypted dataset stays on record as encrypted, with any copy encrypted, whatever the target's encryption does. |
+| `putBack_leavesOld` | A put-back that found the database alive ends with the original running, no copy, the source's route, the source on record with its class, the reservation given back, and Active (or Deleting, if a deletion came meanwhile). |
+| `recordMatches` | A recorded move has the target on record with the copy's class, the copy ready and routed, the reservation ended, the source at 0 and the target at the plan's share, and Active (or Deleting). |
+| `deleted_staysAsIs` | A deleted database with no run stays as it is, for good: nothing touches its copy, reservation, counters or route again. |
+| `encLost_before439` | Before #439: the check accepts the move while the target's encryption is ready, it stops being ready, the copy lands on the plain dataset and is recorded. Thirteen steps; timing. |
+| `servedCopyDeleted_byPutBack` | The code: `SetRoute` lands, `SetEndpointRoutes` throws; the stage is still Recovering, so the put-back deletes the copy the edge has been sending writes to. Thirteen steps; timing (a proxy error between two calls). |
+| `cutOff_leavesDown` | A restart after the hibernation: the re-run is refused (maintenance), the move ends failed, the database down until a hand fixes it. Eight steps; by design, the push asks for the hand. |
+| `orphanCopy_afterDeletion` | A restart after the deploy, the re-run refused, then a deletion: the copy runs on the target, booked nowhere, for good. Eleven steps. |
+| `reservationKept_afterDeletion` | The same with the deletion before the re-run: the copy and the target's reservation stay for good. Eleven steps. |
+| `routeToDeleted` | The put-back reads the database alive, a deletion lands, the put-back routes it to the source: a route to a deleted database, for good. Thirteen steps; timing. |
+
+So the rules hold as far as the code supports them:
+- at most one move per database at a time: holds (`oneMove`);
+- capacity booked on the target before the move and released on the source after it, never both
+  missing: holds (`capExact_invariant`, `neverBothMissing_invariant`, `sourceFreedAfter_invariant`);
+- some copy holds the data, and the original is deleted only after the copy is the verified,
+  routed primary on record: holds (`oldKept_invariant`), except for writes the copy took when
+  the route moved half way (`servedCopyDeleted_byPutBack`; holds with the fix, `copyKept_fixed`);
+- an encrypted database never ends on a plain class: holds since #439 (`encStays`), broke before
+  (`encLost_before439`);
+- a failed move leaves the database on its source, serving, on record as such: holds for a
+  put-back that finds it alive (`putBack_leavesOld`); a put-back that fails writes ERROR, and a
+  restart mid-move leaves it down (`cutOff_leavesDown`), both for a hand;
+- the record matches what runs once the move ends: holds for a recorded move (`recordMatches`);
+  after a deletion during a cut-off move it does not (`orphanCopy_afterDeletion`,
+  `reservationKept_afterDeletion`, `routeToDeleted`).
+
+Left out:
+- Liveness: that a move ends and what it leaves is gone (the backend's TLA+ model,
+  `verification/server-move/`).
+- The admin's hand fix after a push.
+- The plan checks other than the status, the other actions, the encryption and the server.
+- The server cleanup after a move, and a source server deleted once empty.
+- How long anything takes (the 30-minute restore wait, the 10-minute hibernation wait).
 
 ## How it reaches C#
 

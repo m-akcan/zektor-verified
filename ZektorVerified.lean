@@ -11,3 +11,4 @@ import ZektorVerified.Processes.TrialLifecycle
 import ZektorVerified.Processes.MajorUpgrade
 import ZektorVerified.Processes.HaSwitchover
 import ZektorVerified.Processes.StorageMove
+import ZektorVerified.Processes.ServerMove

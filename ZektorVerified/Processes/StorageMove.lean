@@ -4,8 +4,8 @@
 One Postgres database moved by an admin onto the storage class its node gives new volumes, inside
 its own CNPG cluster: from `local-path` onto the node's ZFS pool, or from the pool's plain dataset
 into its encrypted one (`StorageMoveService`, `Services/StorageMove/*`, backend 3.73.4, commit
-`b8bbc2b`). There is no TLA+ model of it; this one is read from the code and
-`docs/ops/storage-pool-move.md`.
+`b8bbc2b`). It is read from the code and `docs/ops/storage-pool-move.md`; the backend's TLA+
+model `verification/storage-move/` takes the liveness this one leaves out.
 
 It keeps what Zektor has on record apart from what runs:
 * on record: the status, the class (`PoolClasses.Recorded`: `OnZfsPool` and the stored class), the
