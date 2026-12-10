@@ -42,13 +42,13 @@ theorem abovePlan_mono (hs : sizeGb ≤ sizeGb') (hp : planGb' ≤ planGb) :
 /-- More MB never round to fewer whole GB. -/
 theorem gbOf_mono (h : a ≤ b) : gbOf a ≤ gbOf b := Nat.div_le_div_right (by omega)
 
-
 /-! ## Storage above the plan, prorated
 
 `BillingPricing.StorageLines` bills a stretch of `h` of the period's `H` hours with GB above the
 plan on `c` copies at `aboveGb * 0.15 * (h / H) * c` (`StorageCostExact`): the plan's proration
 with `abovePlanCents` as the monthly price. A line is one stretch, or a run of written-data
-stretches summed (the group arithmetic of `Billing`); a line of one stretch is
+stretches summed; a database's storage lines are rounded once as a group and split across them
+(`InvoicePlanner.AppendLines`, the group arithmetic of `Billing`), so a group of one stretch is
 `ApplyVat(net, rate).Gross`. -/
 
 /-- What a stretch of storage above the plan costs, gross, in cents: `sizeGb` against a plan of

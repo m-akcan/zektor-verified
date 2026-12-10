@@ -77,8 +77,8 @@ where it does, and flooring where it does).
 `ZektorVerified/Storage.lean`: how a database's storage grows, what the part above its plan
 costs, for a whole month or part of one (`BillingPricing.StorageLines`: €0.15 a GB a month,
 per copy, prorated by the hour and rounded as a group with the plan's arithmetic), and how
-large the pool on its node is made. A database has two sizes: what its cluster
-was asked for, and what was confirmed and is billed.
+large the pool on its node is made. A database has two sizes: what its cluster was asked for,
+and what was confirmed and is billed.
 
 | Theorem | Says |
 |---|---|
@@ -489,9 +489,9 @@ Two ways, both in this repo:
    credit and VAT rates (20,000 cases per function), its storage rules (`StorageGrowthService`,
    the plan change in `BuildScaledConfig`, `StoragePoolService.RequiredSizeGb`) on random sizes,
    weighted to where rounding turns, the invoice lines for storage above the plan
-   (`BillingPricing.StorageLines`, rounded and split as `AppendLines` does) on random stretches, and the IP rule document `IpRestrictionService.BuildDocument`
-   publishes on random sets of rules (20,000 cases each). Any disagreement fails the build, so the
-   backend can stay plain C#.
+   (`BillingPricing.StorageLines`, rounded and split as `AppendLines` does) on random stretches,
+   and the IP rule document `IpRestrictionService.BuildDocument` publishes on random sets of
+   rules (20,000 cases each). Any disagreement fails the build, so the backend can stay plain C#.
 
    The backend's `decimal` keeps 28 or 29 significant digits, so of several lines with exactly
    equal remainders it can give the leftover cent to a different one than line order would
