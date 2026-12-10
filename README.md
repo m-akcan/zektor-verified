@@ -21,12 +21,12 @@ combinations).
 
 ## Results
 
-Run on 2026-12-10 against backend 3.73.5 (commit `6fa83a1`, #446):
+Run on 2026-12-10 against backend 3.73.6 (commit `d706404`, #448):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 455 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 455) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 56 need none |
+| `lake build` (every proof) | 458 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 458) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 56 need none |
 | Differential tests against the backend's C# | 39 of 39 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -72,7 +72,7 @@ admin must do something the page offers but shouldn't be done then.
 | 13c | Lifecycle: a customer's delete writes Deleting over Maintenance while an upgrade or a move holds it. | Bad timing | Open |
 | 13d | Lifecycle: dunning queues its teardowns before its save, so a teardown that starts first finds the database not being deleted and refuses it. Not modelled (one step here). | Bad timing | Open |
 | 14 | Server move: the check accepted an encrypted database while the target's encryption was ready; it stopped being ready and the copy landed on the plain dataset (`encLost_before439`). | Bad timing | Fixed in #439 |
-| 15 | Server move, found against 3.73.5: a deletion completes while the run writes the route, then the route writes fail. The catch reads the status loaded before the deletion, so the push is "Move half-finished", whose hand fix finishes the move: the copy stays, booked and routed to, for a deleted database (`halfFinished_afterDeletion`). 3.73.4 took the copy and the reservation away here (`deletedDuringRoute_cleared_before446`), so this is a regression of #446 for this timing. | Bad timing | Open; new in 3.73.5 (#446) |
+| 15 | Server move, found against 3.73.5: a deletion completes while the run writes the route, then the route writes fail. The catch read the status loaded before the deletion, so the push was "Move half-finished", whose hand fix finishes the move: the copy stayed, booked and routed to, for a deleted database (`halfFinished_afterDeletion_before448`). 3.73.4 took the copy and the reservation away here (`deletedDuringRoute_cleared_before446`); 3.73.6 reads the status again and puts it back (`routeFails_deleted_putsBack`). | Bad timing | Fixed in 3.73.6 (#448) |
 
 ## What is proven
 
@@ -454,8 +454,9 @@ copy with its class, the edge route, whether the copy took writes, the target's 
 `await` that changes something is a step, and every step that can fail is a branch; the
 put-back is one step per stage it undoes; a restart can cut any run off (Hangfire runs it again
 from its check); a deletion (a customer's, or dunning's) and its job can come at any time.
-`Guards` picks the code (`code`, 3.73.5), the code before #446 (`before446`, 3.73.4) and before
-#439 (`before439`). Since 3.73.5 a re-run first looks at what the cut-off run left (`ResumeAsync`):
+`Guards` picks the code (`code`, 3.73.6), the code before #448 (`before448`, 3.73.5), before #446
+(`before446`, 3.73.4) and before #439 (`before439`). Since 3.73.6 the status is read again when the
+route writes fail, so a database deleted meanwhile is put back. Since 3.73.5 a re-run first looks at what the cut-off run left (`ResumeAsync`):
 a move on record on the target is finished, a deleted database's copy and reservation are taken
 away; the stage is Routed before the route is written; and the deletion job deletes a copy an
 ended move left. For any number of requests, failures, restarts and deletions:
@@ -485,8 +486,11 @@ ended move left. For any number of requests, failures, restarts and deletions:
 | `reservationKept_afterDeletion_before446` | Before 3.73.5: the same with the deletion before the re-run: the copy and the target's reservation stay for good, no push. Eleven steps. |
 | `cutOff_leavesDown` | Also in 3.73.5: a restart after the hibernation: the re-run is refused (maintenance), the move ends failed, the database down until a hand fixes it. Eight steps; by design, the push asks for the hand. |
 | `routeToDeleted` | Also in 3.73.5: the put-back reads the database alive, a deletion lands, the put-back routes it to the source: a route to a deleted database, for good. Thirteen steps; timing. |
-| `halfFinished_afterDeletion` | 3.73.5: a deletion completes while the run writes the route (the move's copy and reservation are kept, the move still runs), then the route writes fail. The catch reads the status loaded before the deletion, so the push is "Move half-finished", whose hand fix finishes the move: the copy stays, booked and routed to, for a deleted database. Twelve steps; timing. |
-| `deletedDuringRoute_cleared_before446` | Before 3.73.5 the same timing, with the route writes failing before anything was written, ended in a put-back that found the database deleted and took the copy and the reservation away, with no push. Nineteen steps. For this timing 3.73.5 leaves more behind than 3.73.4 did. |
+| `routeFails_deleted_putsBack` | Since 3.73.6, while a run writes the route of a database being deleted, every step that moves the run on is a restart, the route written (the record then finds the database deleted), or a put-back from Routed: never "Move half-finished". |
+| `putBack_deletedFromRouted` | Since 3.73.6, a put-back from Routed that read the database as deleted has, at its last step, no copy, no route and no reservation left. |
+| `deletedDuringRoute_putBack` | Since 3.73.6, the timing of `halfFinished_afterDeletion_before448` ends with the copy, the route and the reservation gone, and no push. Nineteen steps. |
+| `halfFinished_afterDeletion_before448` | 3.73.5: a deletion completes while the run writes the route (the move's copy and reservation are kept, the move still runs), then the route writes fail. The catch reads the status loaded before the deletion, so the push is "Move half-finished", whose hand fix finishes the move: the copy stays, booked and routed to, for a deleted database. Twelve steps; timing. Fixed in 3.73.6. |
+| `deletedDuringRoute_cleared_before446` | Before 3.73.5 the same timing, with the route writes failing before anything was written, ended in a put-back that found the database deleted and took the copy and the reservation away, with no push. Nineteen steps. 3.73.5 left more behind here than 3.73.4 did. |
 
 So the rules hold as far as the code supports them:
 - at most one move per database at a time: holds (`oneMove`);
@@ -506,10 +510,10 @@ So the rules hold as far as the code supports them:
   also when a restart cut it off before the original was deleted (`rerun_recordedFinishes`; broke
   before 3.73.5, `originalKept_afterRestart_before446`). After a deletion during a move, since
   3.73.5 no copy or reservation is left without a push (`deleted_leavesNothing`; broke before,
-  `orphanCopy_afterDeletion_before446`, `reservationKept_afterDeletion_before446`), but the push
-  can ask for the wrong hand (`halfFinished_afterDeletion`, a timing 3.73.4 cleaned up:
-  `deletedDuringRoute_cleared_before446`), and a put-back can still route a
-  deleted database (`routeToDeleted`).
+  `orphanCopy_afterDeletion_before446`, `reservationKept_afterDeletion_before446`); since 3.73.6 a
+  deletion while the route writes fail is put back (`routeFails_deleted_putsBack`; in 3.73.5 the
+  push asked for the wrong hand, `halfFinished_afterDeletion_before448`). A put-back can still
+  route a deleted database (`routeToDeleted`).
 
 Left out:
 - Liveness: that a move ends and what it leaves is gone (the backend's TLA+ model,

@@ -2,7 +2,7 @@
 # Server moves
 
 One Postgres database moved by an admin from its server (the source) to another (the target)
-(`ServerMoveService`, backend 3.73.5, #446, commit `6fa83a1`). The servers are separate k3s clusters, so
+(`ServerMoveService`, backend 3.73.6, #448, commit `d706404`). The servers are separate k3s clusters, so
 the copy is recovered on the target from the database's own archive, after the original has been
 stopped, its last WAL archived and the original hibernated. It is read from the code; the
 backend's TLA+ model `verification/server-move/` takes the liveness this one leaves out.
@@ -35,7 +35,9 @@ The steps, after the code:
   `PoolClasses.ForMovedAsync`) deployed. `verify`: ready, then `VerifyCompleteAsync`. `still`:
   `StillAsync` Maintenance. `route`: since 3.73.5 the stage is Routed, then `RouteToAsync`
   (`SetRoute`, `SetEndpointRoutes`, three tries), whose failure is "Move half-finished"; before,
-  the stage became Routed after the two writes (`Guards.routedEarly`).
+  the stage became Routed after the two writes (`Guards.routedEarly`). Since 3.73.6 (#448) the
+  status is read again when they fail, so a database deleted meanwhile is put back from Routed
+  (`routeHalfBack`, `routeFailBack`; `Guards.reread`).
   `record`: `RecordMoveAsync`. `delOrig`: the original deleted (best effort). `finish`.
 * `pb…`: `PutBackAsync`, by stage, for a failure before the route moves or after a deletion.
 * `cut`: a restart; Hangfire runs the job again, from its check.
@@ -142,20 +144,26 @@ encrypted (`ForMovedAsync`, backend #439). `routedEarly`: the stage is Routed be
 is written, so a failing route write ends the run half-finished rather than in a put-back
 (3.73.5, #446). `resume`: a re-run first finishes a move on record on the target, or takes away
 the copy and the reservation of a move whose database was deleted meanwhile, and the deletion
-job deletes a copy that an ended move left (3.73.5, #446). -/
+job deletes a copy that an ended move left (3.73.5, #446). `reread`: when the route writes fail,
+the status is read again before the catch chooses, so a database deleted meanwhile is put back
+rather than left half-finished (3.73.6, #448). -/
 structure Guards where
   keepEnc : Bool
   routedEarly : Bool
   resume : Bool
+  reread : Bool
 
 /-- The code before backend #439. -/
-def before439 : Guards := ⟨false, false, false⟩
+def before439 : Guards := ⟨false, false, false, false⟩
 
 /-- The code before 3.73.5 (#446): 3.73.4. -/
-def before446 : Guards := ⟨true, false, false⟩
+def before446 : Guards := ⟨true, false, false, false⟩
 
-/-- The code (3.73.5). -/
-def code : Guards := ⟨true, true, true⟩
+/-- The code before 3.73.6 (#448): 3.73.5. -/
+def before448 : Guards := ⟨true, true, true, false⟩
+
+/-- The code (3.73.6). -/
+def code : Guards := ⟨true, true, true, true⟩
 
 /-- One database and its move. `hand`: a push has asked an admin to finish or clean up by hand
 (a ghost: the code keeps no such field). -/
@@ -348,12 +356,22 @@ inductive Step (G : Guards) : State → State → Prop
   the put-back ran; routed early, the job ends as a half-finished move, and its push asks for a
   hand. -/
   | routeHalf {s : State} (x : Body) : s.run = some x → x.pc = .route →
+      (G.reread = true → s.status ≠ .deleting ∧ s.status ≠ .deleted) →
       Step G s (if G.routedEarly then ({ s with route := .tgt, hand := true }).endRun x .failure
         else { s with route := .tgt, run := some { x with pc := .pbRead } })
   /- The route writes fail with nothing written: before 3.73.5 a put-back; routed early, a
   half-finished move. -/
   | routeFail {s : State} (x : Body) : s.run = some x → x.pc = .route →
+      (G.reread = true → s.status ≠ .deleting ∧ s.status ≠ .deleted) →
       Step G s (if G.routedEarly then ({ s with hand := true }).endRun x .failure else s.toPb x)
+  /- Since 3.73.6 (#448) the status is read again when the route writes fail: a database deleted
+  meanwhile is put back from Routed, the route half written or not. -/
+  | routeHalfBack {s : State} (x : Body) : G.reread = true → s.run = some x → x.pc = .route →
+      (s.status = .deleting ∨ s.status = .deleted) →
+      Step G s { s with route := .tgt, run := some { x with pc := .pbRead, stage := .routed } }
+  | routeFailBack {s : State} (x : Body) : G.reread = true → s.run = some x → x.pc = .route →
+      (s.status = .deleting ∨ s.status = .deleted) →
+      Step G s { s with run := some { x with pc := .pbRead, stage := .routed } }
   | record {s : State} (x : Body) : s.run = some x → x.pc = .record → s.status = .maintenance →
       Step G s { s with
           status := .active
@@ -550,7 +568,7 @@ theorem servedCopyDeleted_before446 :
     (Step.deployOk _ rfl rfl))
     (Step.verifyOk _ rfl rfl rfl (fun _ => rfl)))
     (Step.stillOk _ rfl rfl rfl))
-    (Step.routeHalf _ rfl rfl))
+    (Step.routeHalf _ rfl rfl (fun h => by cases h)))
     (Step.write rfl rfl))
     (Step.pbRead _ rfl rfl))
     (Step.pbCopy _ rfl rfl), rfl, rfl, rfl⟩
@@ -668,15 +686,17 @@ theorem originalKept_afterRestart_before446 :
     (Step.refuse 0 rfl (fun h => by cases h)), rfl, rfl, rfl, rfl, ?_⟩
   intro j; by_cases h : j = 0 <;> simp [upd, h, init, State.goto]
 
-/-- **A deletion that completes while the route is written can leave the copy, its reservation and
-a route to it, with a push that asks for the wrong hand (3.73.5; timing only).** The run is at
+/-- **In 3.73.5 (before #448), a deletion that completes while the route is written could leave the
+copy, its reservation and a route to it, with a push that asks for the wrong hand (timing
+only).** The run is at
 Routed; the deletion is asked for and its job runs (a running move's copy and reservation are the
 move's); `SetRoute` points the edge at the copy and `SetEndpointRoutes` fails three times. The
 catch reads the status the run loaded before the deletion, so this is "Move half-finished", whose
 hand fix finishes the move on the target, not a put-back: the copy runs, booked, routed to, for a
-deleted database. Twelve steps. -/
-theorem halfFinished_afterDeletion :
-    ∃ s, Reachable code .plain true s ∧ s.status = .deleted ∧ s.cp = .ready ∧
+deleted database. Twelve steps. Since 3.73.6 the status is read again and the database is put
+back (`routeFails_deleted_putsBack`, `deletedDuringRoute_putBack`). -/
+theorem halfFinished_afterDeletion_before448 :
+    ∃ s, Reachable before448 .plain true s ∧ s.status = .deleted ∧ s.cp = .ready ∧
       s.route = .tgt ∧ s.resv = some 0 ∧ s.acts 0 = .failure ∧ s.run = none ∧ s.hand = true := by
   refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
     .init
@@ -691,14 +711,14 @@ theorem halfFinished_afterDeletion :
     (Step.stillOk _ rfl rfl rfl))
     (Step.delReq (by decide) (by decide)))
     (Step.delJob true rfl))
-    (Step.routeHalf _ rfl rfl), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    (Step.routeHalf _ rfl rfl (fun h => by cases h)), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **Before 3.73.5 (#446), the same deletion during the route writes was cleaned up.** The run
 at Recovering, the deletion asked for and its job run, then the route writes fail with nothing
 written: the stage is not yet Routed, so the put-back runs, finds the database deleted, deletes the
 copy and gives back the reservation, with no push. Nineteen steps. In 3.73.5 the same timing is
-"Move half-finished", the copy and the reservation kept (`halfFinished_afterDeletion`): for this
-timing, 3.73.5 leaves more behind than 3.73.4 did. -/
+"Move half-finished", the copy and the reservation kept (`halfFinished_afterDeletion_before448`);
+3.73.6 puts it back again (`deletedDuringRoute_putBack`). -/
 theorem deletedDuringRoute_cleared_before446 :
     ∃ s, Reachable before446 .plain true s ∧ s.status = .deleted ∧ s.cp = .none ∧
       s.route = .none ∧ s.resv = none ∧ s.acts 0 = .failure ∧ s.run = none ∧ s.hand = false := by
@@ -716,7 +736,38 @@ theorem deletedDuringRoute_cleared_before446 :
     (Step.stillOk _ rfl rfl rfl))
     (Step.delReq (by decide) (by decide)))
     (Step.delJob true rfl))
-    (Step.routeFail _ rfl rfl))
+    (Step.routeFail _ rfl rfl (fun h => by cases h)))
+    (Step.pbRead _ rfl rfl))
+    (Step.pbCopy _ rfl rfl))
+    (Step.pbWake _ rfl rfl (by decide)))
+    (Step.pbRoute _ rfl rfl))
+    (Step.pbClear _ rfl rfl))
+    (Step.pbRelease _ rfl rfl))
+    (Step.pbStatus _ rfl rfl), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+
+/-- **Since 3.73.6 (#448), the same timing is put back.** The deletion is asked for and its job
+runs while the run writes the route; `SetRoute` lands and `SetEndpointRoutes` fails three times;
+the status read again says Deleting, so the put-back runs from Routed: it deletes the copy, clears
+the route and gives back the reservation, with no push. Nineteen steps. -/
+theorem deletedDuringRoute_putBack :
+    ∃ s, Reachable code .plain true s ∧ s.status = .deleted ∧ s.cp = .none ∧
+      s.route = .none ∧ s.resv = none ∧ s.acts 0 = .failure ∧ s.run = none ∧ s.hand = false := by
+  refine ⟨_, .step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step (.step
+    (.step (.step (.step (.step (.step (.step (.step
+    .init
+    Step.request)
+    (Step.start 0 rfl rfl (first_only rfl) rfl (fun h => by cases h) (fun _ h => by cases h)))
+    (Step.stopOk _ rfl rfl rfl))
+    (Step.clearOk _ rfl rfl))
+    (Step.archiveOk _ rfl rfl))
+    (Step.hibOk _ rfl rfl (by decide)))
+    (Step.deployOk _ rfl rfl))
+    (Step.verifyOk _ rfl rfl rfl (fun _ => rfl)))
+    (Step.stillOk _ rfl rfl rfl))
+    (Step.delReq (by decide) (by decide)))
+    (Step.delJob true rfl))
+    (Step.routeHalfBack _ rfl rfl rfl (.inr rfl)))
     (Step.pbRead _ rfl rfl))
     (Step.pbCopy _ rfl rfl))
     (Step.pbWake _ rfl rfl (by decide)))
@@ -775,7 +826,8 @@ def PB (G : Guards) (s : State) (x : Body) (k : Nat) : Prop :=
     (1 ≤ x.stage.rank → s.status ≠ .active) ∧
     (G.routedEarly = true → s.served = true → s.status = .deleting ∨ s.status = .deleted) ∧
     (1 ≤ k → s.cp = .none) ∧ (2 ≤ k → s.status ≠ .deleted → x.gone = false → s.src = .running) ∧
-    (3 ≤ k → s.status ≠ .deleted → x.gone = false → s.route = .src)
+    (3 ≤ k → s.status ≠ .deleted → x.gone = false → s.route = .src) ∧
+    (4 ≤ k → 4 ≤ x.stage.rank → x.gone = true → s.route = .none)
 
 /-- What holds where a run is. -/
 def Sit (G : Guards) (s : State) (x : Body) : Prop :=
@@ -1018,18 +1070,28 @@ theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : St
     have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
     simp only [Sit, hpc] at hs
     sv_auto
-  | routeHalf x hx hpc =>
+  | routeHalf x hx hpc _ =>
     have hs := hsit x hx; have ha := hra x hx
     have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
     simp only [Sit, hpc] at hs
     rcases Bool.eq_false_or_eq_true G.routedEarly with hG | hG <;>
       simp only [hG, Bool.false_eq_true, ↓reduceIte] <;> sv_auto
-  | routeFail x hx hpc =>
+  | routeFail x hx hpc _ =>
     have hs := hsit x hx; have ha := hra x hx
     have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
     simp only [Sit, hpc] at hs
     rcases Bool.eq_false_or_eq_true G.routedEarly with hG | hG <;>
       simp only [hG, Bool.false_eq_true, ↓reduceIte] <;> sv_auto
+  | routeHalfBack x _ hx hpc hd =>
+    have hs := hsit x hx; have ha := hra x hx
+    have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
+    simp only [Sit, hpc] at hs
+    rcases hd with hd | hd <;> sv_auto
+  | routeFailBack x _ hx hpc hd =>
+    have hs := hsit x hx; have ha := hra x hx
+    have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
+    simp only [Sit, hpc] at hs
+    rcases hd with hd | hd <;> sv_auto
   | record x hx hpc _ =>
     have hs := hsit x hx; have ha := hra x hx
     have hne : ∀ j, s.q j = true → j ≠ x.act := fun j hj h => by rw [h, ha.2.2] at hj; cases hj
@@ -1096,7 +1158,8 @@ theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : St
       refine ⟨hg, ?_⟩
       unfold PB
       exact ⟨p1, fun _ => p2 (by decide), fun h => absurd h (by decide), p4, fun _ => hcp, p6, p7, p8,
-        p9, p10, fun _ => hcp, fun h => absurd h (by decide), fun h => absurd h (by decide)⟩
+        p9, p10, fun _ => hcp, fun h => absurd h (by decide), fun h => absurd h (by decide),
+        fun h => absurd h (by decide)⟩
     all_goals sv_rest
   | pbWake x hx hpc _ =>
     have hs := hsit x hx; have ha := hra x hx
@@ -1126,7 +1189,7 @@ theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : St
       unfold PB
       exact ⟨p1, fun _ => p2 (by decide), fun h => absurd h (by decide), p4, p5,
         fun hd hr => hsrc hd (.inl hr), p7, p8, p9, p10, fun _ => p11 (by decide),
-        fun _ hd hg' => hsrc hd (.inr hg'), fun h => absurd h (by decide)⟩
+        fun _ hd hg' => hsrc hd (.inr hg'), fun h => absurd h (by decide), fun h => absurd h (by decide)⟩
     case oldKept =>
       intro hd _
       show (if 2 ≤ x.stage.rank ∧ x.gone = false then Src.running else s.src) ≠ .none
@@ -1169,7 +1232,7 @@ theorem Inv.step {G : Guards} {c : Cls} {s t : State} (hI : Inv G c s) (hst : St
       unfold PB
       exact ⟨p1, fun _ => p2 (by decide), fun h => absurd h (by decide), p4, p5, p6,
         fun hd hr => hrt hd (.inl hr), hte, p9, p10, fun _ => p11 (by decide),
-        fun _ => p12 (by decide), fun _ hd hg' => hrt hd (.inr hg')⟩
+        fun _ => p12 (by decide), fun _ hd hg' => hrt hd (.inr hg'), fun h => absurd h (by decide)⟩
     all_goals sv_rest
   | pbClear x hx hpc =>
     have hs := hsit x hx; have ha := hra x hx
@@ -1481,8 +1544,10 @@ theorem encRec {G : Guards} {r : Bool} {s : State} (hk : G.keepEnc = true)
       split
       · split <;> exact ih
       · exact ih
-    | routeHalf x _ _ => split <;> exact ih
-    | routeFail x _ _ => split <;> exact ih
+    | routeHalf x _ _ _ => split <;> exact ih
+    | routeFail x _ _ _ => split <;> exact ih
+    | routeHalfBack => exact ih
+    | routeFailBack => exact ih
     | _ => exact ih
 
 /-- **An encrypted database stays encrypted (since #439).** From a database on the encrypted
@@ -1509,7 +1574,7 @@ theorem putBack_leavesOld {G : Guards} {c : Cls} {r : Bool} {s : State} (h : Rea
     rw [hpc] at h'
     exact h'.2
   unfold PB at hp
-  obtain ⟨h1, _, h3, h4, _, _, _, _, _, _, h9, h10, h11⟩ := hp
+  obtain ⟨h1, _, h3, h4, _, _, _, _, _, _, h9, h10, h11, _⟩ := hp
   have he := hI.noErr x hx
   refine ⟨h10 (by decide) hd hg, h9 (by decide), h11 (by decide) hd hg, h1, hI.recInit h1,
     h3 rfl, ?_⟩
@@ -1889,13 +1954,23 @@ theorem Inv2.step {c : Cls} {s t : State} (hI : Inv code c s) (h2 : Inv2 s)
     have hs := hsit x hx; have ha := hra x hx
     simp only [Sit, hpc] at hs
     i2_auto
-  | routeHalf x hx hpc =>
+  | routeHalf x hx hpc _ =>
     have hs := hsit x hx; have ha := hra x hx
     simp only [Sit, hpc] at hs
     constructor
     case alive => intro k hk; exact .inl (alive_endRun hal hx .failure (by decide) k hk)
     all_goals i2_rest
-  | routeFail x hx hpc =>
+  | routeHalfBack x _ hx hpc _ =>
+    refine ⟨fun k hk => ?_, fun hd hrow hc => hcp hd hrow hc, fun hd hrow k hk => hrv hd hrow k hk⟩
+    rcases hal k hk with h | ⟨y, hy, hk'⟩
+    · exact .inl h
+    · rw [hx] at hy; injection hy with hy; subst hy; exact .inr ⟨_, rfl, hk'⟩
+  | routeFailBack x _ hx hpc _ =>
+    refine ⟨fun k hk => ?_, fun hd hrow hc => hcp hd hrow hc, fun hd hrow k hk => hrv hd hrow k hk⟩
+    rcases hal k hk with h | ⟨y, hy, hk'⟩
+    · exact .inl h
+    · rw [hx] at hy; injection hy with hy; subst hy; exact .inr ⟨_, rfl, hk'⟩
+  | routeFail x hx hpc _ =>
     have hs := hsit x hx; have ha := hra x hx
     simp only [Sit, hpc] at hs
     constructor
@@ -1990,7 +2065,8 @@ theorem inv2_reachable {c : Cls} {r : Bool} {s : State} (h : Reachable code c r 
 database on record on the source is deleted, no run is under way and no job is queued, no copy
 and no reservation is left, or a push has asked for a hand. (Before 3.73.5 the copy and the
 reservation could stay with no push asking: `reservationKept_afterDeletion_before446`,
-`orphanCopy_afterDeletion_before446`. Which hand the push asks for: `halfFinished_afterDeletion`.) -/
+`orphanCopy_afterDeletion_before446`. Which hand the push asked for before 3.73.6:
+`halfFinished_afterDeletion_before448`.) -/
 theorem deleted_leavesNothing {c : Cls} {r : Bool} {s : State} (h : Reachable code c r s)
     (hd : s.status = .deleted) (hrow : s.rowT = false) (hrun : s.run = none)
     (hq : ∀ j, s.q j = false) : (s.cp = .none ∧ s.resv = none) ∨ s.hand = true := by
@@ -2014,5 +2090,66 @@ theorem deleted_leavesNothing {c : Cls} {r : Bool} {s : State} (h : Reachable co
       · rw [hv] at h'; cases h'
       · rw [hh] at h'; cases h'
   · exact .inr rfl
+
+/-! ## Route writes that fail on a deleted database (3.73.6) -/
+
+/-- **A deletion during failing route writes is put back, not left half-finished (3.73.6, #448).**
+While a run writes the route of a database being deleted or deleted, whatever step moves the run
+on is a restart (its job queued again, for `ResumeAsync`), the route written (the record then finds
+the database deleted), or a put-back from Routed: never a run ended as "Move half-finished". -/
+theorem routeFails_deleted_putsBack {c : Cls} {r : Bool} {s t : State} (h : Reachable code c r s)
+    {x : Body} (hx : s.run = some x) (hpc : x.pc = .route)
+    (hd : s.status = .deleting ∨ s.status = .deleted) (hst : Step code s t) (ht : t.run ≠ some x) :
+    (t.run = none ∧ t.q x.act = true) ∨
+      ∃ y, t.run = some y ∧ y.act = x.act ∧
+        ((y.pc = .pbRead ∧ y.stage = .routed) ∨ y.pc = .record) := by
+  have hI := inv_reachable h
+  have ha := hI.runAct x hx
+  have hs := hI.sit x hx
+  unfold Sit at hs; rw [hpc] at hs
+  have hres : s.resv = some x.act := hs.2.2.2.2.2.2.1
+  have hrow : s.rowT = false := hs.2.2.2.2.2.1
+  clear hI h
+  cases hst with
+  | routeHalf _ _ _ hg =>
+    have := hg rfl; rcases hd with e | e
+    · exact absurd e this.1
+    · exact absurd e this.2
+  | routeFail _ _ _ hg =>
+    have := hg rfl; rcases hd with e | e
+    · exact absurd e this.1
+    · exact absurd e this.2
+  | routeHalfBack y _ hy _ _ =>
+    rw [hx] at hy; injection hy with hy; subst hy
+    exact .inr ⟨_, rfl, rfl, .inl ⟨rfl, rfl⟩⟩
+  | routeFailBack y _ hy _ _ =>
+    rw [hx] at hy; injection hy with hy; subst hy
+    exact .inr ⟨_, rfl, rfl, .inl ⟨rfl, rfl⟩⟩
+  | routeOk y hy _ =>
+    rw [hx] at hy; injection hy with hy; subst hy
+    exact .inr ⟨_, rfl, rfl, .inr rfl⟩
+  | cut y hy =>
+    rw [hx] at hy; injection hy with hy; subst hy
+    exact .inl ⟨rfl, by simp [upd]⟩
+  | resumeFinish _ _ _ _ hr => rw [hrow] at hr; cases hr
+  | resumeDeleted j _ hj _ _ hv =>
+    rw [hres] at hv; injection hv with hv; subst hv; rw [ha.2.2] at hj; cases hj
+  | resumeDeletedFail j _ _ _ hj _ _ hv =>
+    rw [hres] at hv; injection hv with hv; subst hv; rw [ha.2.2] at hj; cases hj
+  | start _ _ hs' =>
+    rcases hd with e | e <;> rw [e] at hs' <;> cases hs'
+  | delJob ok _ => exact absurd ((dropDel_keeps code ok s).2.2.1.trans hx) ht
+  | _ => exfalso; simp_all
+
+/-- **The put-back of a deleted database from Routed takes everything the move made away
+(3.73.6).** When it reaches its last step, having read the database as deleted, no copy, no route
+and no reservation is left. -/
+theorem putBack_deletedFromRouted {c : Cls} {r : Bool} {s : State} (h : Reachable code c r s)
+    {x : Body} (hx : s.run = some x) (hpc : x.pc = .pbStatus) (hst : x.stage = .routed)
+    (hg : x.gone = true) : s.cp = .none ∧ s.resv = none ∧ s.route = .none := by
+  have hs := (inv_reachable h).sit x hx
+  unfold Sit at hs; rw [hpc] at hs
+  obtain ⟨_, _, h3, _, _, _, _, _, _, _, h11, _, _, h14⟩ := hs.2
+  exact ⟨h11 (by decide), h3 rfl, h14 (by decide) (by rw [hst]; decide) hg⟩
 
 end ZektorVerified.Processes.ServerMove
