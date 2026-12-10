@@ -13,9 +13,8 @@ names the backend method each step stands for.
 
 Of the processes, a billing month is proven in Lean for any number of requests. Deferred months and
 dunning are partly proven, for any number of months. The others are model-checked with TLA+ in the
-backend repo, for a few customers, months and requests. Capacity has
-concurrency tests on a real Postgres, and the permission matrix is tested exhaustively (5,031
-combinations).
+backend repo, for a few customers, months and requests. Capacity has concurrency tests on a real
+Postgres, and the permission matrix is tested exhaustively (5,031 combinations).
 
 ## Results
 
