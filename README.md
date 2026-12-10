@@ -13,7 +13,8 @@ names the backend method each step stands for.
 
 Every process the backend model-checks with TLA+ (a billing month, deferred months and dunning,
 a database's lifecycle, free trials, the major upgrade, HA databases) is also proven in Lean, for
-any number of requests, months, restarts or databases where TLC checks a few. Capacity has concurrency tests on a real Postgres, and
+any number of requests, months, restarts or databases where TLC checks a few. Capacity has
+concurrency tests on a real Postgres, and
 the permission matrix is tested exhaustively (5,031 combinations).
 
 ## Results
@@ -316,7 +317,8 @@ Left out:
 - More than one node down at once, and the ordinary node failing.
 - Placement across several clusters or servers (one HA cluster, one ordinary node here).
 - How long anything takes, beyond CNPG's promise.
-- A placement that loses a race and places again (up to five times in the code); here placement and booking are one step.
+- A placement that loses a race and places again (up to five times in the code); here placement
+  and booking are one step.
 - More than one deletion job at a time: a delete is taken only while none runs, and a queued
   teardown only after it. The code also takes a second delete of a database being deleted
   (`DatabaseLifecycle` above), so two teardowns racing on `CapacityHeld` are not covered.
