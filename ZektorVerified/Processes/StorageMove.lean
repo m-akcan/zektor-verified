@@ -1126,4 +1126,602 @@ theorem oneMove_invariant {G : Guards} {c : Cls} {e : Bool} {s : State} (h : Rea
     OneMove s :=
   (actInv_reachable h).one
 
+
+/-! ## The cluster and the record -/
+
+/-- A move from its plan to its replica: one instance, as planned. -/
+def Pre (v : View) (x : Body) : Prop :=
+  v.primNew = false ∧ v.settled = true ∧ v.oldPod = true ∧ v.oldPv = .bound ∧ v.newSt = .none ∧
+    v.oldCls = v.recCls ∧ v.row = some (v.recCls, x.to) ∧ x.frm = some v.recCls ∧ v.recCls ≠ x.to ∧
+    v.recCls ≠ .enc ∧ x.fwd = false ∧ x.keepNew = true
+
+/-- A move with its replica ready, up to S8. -/
+def Mid (v : View) (x : Body) : Prop :=
+  v.settled = true ∧ v.oldPod = true ∧ v.oldPv = .bound ∧ v.newSt = .ready ∧ v.newCls = x.to ∧
+    v.oldCls = v.recCls ∧ v.row = some (v.recCls, x.to) ∧ x.frm = some v.recCls ∧ v.recCls ≠ x.to ∧
+    v.recCls ≠ .enc ∧ x.fwd = false ∧ x.keepNew = true
+
+/-- The copy that stays is there, on the class moved to. -/
+def Keep (v : View) (x : Body) : Prop :=
+  (x.keepNew = true → v.newSt = .ready ∧ v.newCls = x.to) ∧
+    (x.keepNew = false → v.oldPod = true ∧ v.oldPv = .bound ∧ v.oldCls = x.to)
+
+/-- What holds of the database at each step of a run. -/
+def Sit (v : View) (x : Body) : Prop :=
+  match x.pc with
+  | .s1 | .s3 => Pre v x ∧ v.retain = false ∧ v.spec = v.recCls
+  | .s4 => Pre v x ∧ v.retain = true ∧ v.spec = v.recCls
+  | .s5 => Pre v x ∧ v.retain = true ∧ v.spec = x.to
+  | .s6 | .s7 => Mid v x
+  | .s8 => v.recCls ≠ x.to ∧ x.keepNew = true ∧ v.newSt = .ready ∧ v.newCls = x.to ∧
+      (x.fwd = false → Mid v x)
+  | .s9 | .s11 => v.recCls = x.to ∧ Keep v x
+  | .finish | .s13 | .done => v.verified x ∧ v.recCls = x.to ∧ (x.keepNew = true → v.checked = true)
+  | .reconcile => True
+  | .rbScale => x.frm = some v.recCls ∧ v.oldCls = v.recCls ∧ v.recCls ≠ x.to
+  | .rbClass | .rbPv | .rbStatus => OnOld v x
+
+/-- What holds of a run: its step's situation, and past the reconcile it moves to the latest
+plan row's class. -/
+def Good (v : View) (x : Body) : Prop := Sit v x ∧ (x.pc ≠ .reconcile → x.to = v.rowTo)
+
+/-- What holds of the cluster and the record, whoever runs. -/
+structure Cl (v : View) : Prop where
+  alive : PrimaryAlive v
+  kept : OldKeptUntilVerified v
+  enc : EncKept v
+  podBound : v.oldPod = true → v.oldPv = .bound
+  newOk : v.newSt ≠ .none → v.retain = true ∧ v.spec = v.newCls ∧ v.row = some (v.oldCls, v.newCls)
+  noRow : v.row = none → v.newSt = .none ∧ v.primNew = false ∧ v.oldCls = v.recCls ∧ v.spec = v.recCls
+  encIff : v.everEnc = true ↔ v.recCls = .enc
+  encRow : v.everEnc = true → v.row = none ∨ v.rowTo = .enc
+  oldRec : v.oldCls ≠ v.recCls → v.row = some (v.oldCls, v.recCls)
+
+/-- No check has passed while the old instance runs. -/
+theorem Cl.notChecked {v : View} (h : Cl v) (hp : v.oldPod = true) : v.checked = false := by
+  cases hc : v.checked
+  · rfl
+  · have := (h.kept.2.2 hc).2.2.2; rw [hp] at this; cases this
+
+/-- The plan row written: the cluster as it was. -/
+theorem Cl.plan {v : View} (h : Cl v) (hc : v.clean) (t : Cls) (he : v.recCls ≠ .enc) : Cl { v with row := some (v.recCls, t) } := by
+  obtain ⟨_, _, _, _, _, h6, _, _⟩ := hc
+  have hee : v.everEnc = false := by cases hx : v.everEnc; rfl; exact absurd (h.encIff.1 hx) he
+  exact ⟨h.alive, h.kept, h.enc, h.podBound, fun hn => absurd h6 hn, fun hr => (by cases hr),
+    h.encIff, fun hx => (by rw [hee] at hx; cases hx), fun ho => (by simp_all)⟩
+
+/-- The old volume's policy changed with no new instance. -/
+theorem Cl.retain {v : View} (h : Cl v) (hn : v.newSt = .none) (r : Bool) :
+    Cl { v with retain := r } :=
+  ⟨h.alive, h.kept, h.enc, h.podBound, fun h' => absurd hn h', h.noRow, h.encIff, h.encRow, h.oldRec⟩
+
+/-- The cluster's class changed with no new instance, after the plan, while not encrypted. -/
+theorem Cl.spec {v : View} (h : Cl v) (hn : v.newSt = .none) (hr : v.row ≠ none)
+    (he : v.everEnc = false) (c : Cls) : Cl { v with spec := c } :=
+  ⟨h.alive, h.kept, fun hx => (by simp_all), h.podBound, fun h' => absurd hn h',
+    fun h' => absurd h' hr, h.encIff, h.encRow, h.oldRec⟩
+
+/-- The replica, made on the cluster's class. -/
+theorem Cl.replica {v : View} (h : Cl v) {x : Body} (hp : Pre v x) (hr : v.retain = true)
+    (hs : v.spec = x.to) (n : NewSt) : Cl { v with newSt := n, newCls := v.spec } := by
+  obtain ⟨p1, _, p3, p4, _, p6, p7, _, _, p10, _, _⟩ := hp
+  have hee : v.everEnc = false := by cases hx : v.everEnc; rfl; exact absurd (h.encIff.1 hx) p10
+  have hck := h.notChecked p3
+  refine ⟨⟨fun hx => (by simp_all), fun _ => ⟨p3, p4⟩⟩, ⟨fun hx => absurd p4 hx,
+    fun hx => (by simp_all), fun hx => (by simp_all)⟩, fun hx => (by simp_all), h.podBound,
+    fun _ => ⟨hr, rfl, ?_⟩, fun hx => (by simp_all), h.encIff, h.encRow, h.oldRec⟩
+  rw [p7, p6, hs]
+
+
+/-- The switchover, done or not, while both instances run. -/
+theorem Cl.switch {v : View} (h : Cl v) {x : Body} (hm : Mid v x) (pn sd : Bool)
+    (h1 : pn = true → v.newSt = .ready) (h2 : pn = false → v.oldPod = true ∧ v.oldPv = .bound) :
+    Cl { v with primNew := pn, settled := sd } := by
+  obtain ⟨_, m2, m3, _⟩ := hm
+  have hck := h.notChecked m2
+  exact ⟨⟨h1, h2⟩, ⟨fun hx => absurd m3 hx, fun hx => (by simp_all), fun hx => (by simp_all)⟩,
+    h.enc, h.podBound, h.newOk, fun hr => (by have := h.newOk; simp_all), h.encIff, h.encRow,
+    h.oldRec⟩
+
+/-- S8: the class on record becomes the one moved to, the new instance ready on it. -/
+theorem Cl.record {v : View} (h : Cl v) {t : Cls} (hn : v.newSt = .ready) (hc : v.newCls = t)
+    (ht : t = v.rowTo) : Cl { v with recCls := t, everEnc := v.everEnc || t == .enc } := by
+  have hrow : v.row ≠ none := fun hr => by have := (h.noRow hr).1; rw [hn] at this; cases this
+  have hnew := h.newOk (by rw [hn]; decide)
+  have hte : v.everEnc = true → t = .enc := fun hx => by
+    rcases h.encRow hx with hr | hr
+    · exact absurd hr hrow
+    · rw [ht, hr]
+  refine ⟨h.alive, h.kept, ?_, h.podBound, h.newOk, fun hr => absurd hr hrow, ?_, ?_, ?_⟩
+  · intro hx
+    have he : t = .enc := by
+      cases hev : v.everEnc
+      · simp [hev] at hx; exact hx
+      · exact hte hev
+    simp only
+    refine ⟨he, ?_, fun _ => by rw [hc, he]⟩
+    rw [hnew.2.1, hc, he]
+  · simp only
+    cases hev : v.everEnc
+    · simp
+    · simp [hte hev]
+  · intro hx
+    right
+    simp only [View.rowTo] at ht ⊢
+    cases hev : v.everEnc
+    · simp [hev] at hx; rw [← ht]; exact hx
+    · rw [← ht]; exact hte hev
+  · intro ho
+    simp only at ho ⊢
+    rw [hnew.2.2, hc]
+
+/-- S9: the copy that doesn't stay removed, never the primary. -/
+theorem Cl.remove {v : View} (h : Cl v) {x : Body} (hk : Keep v x) (hp : v.primNew = x.keepNew) :
+    Cl (v.removeOther x.keepNew) := by
+  cases hkn : x.keepNew
+  · have := hk.2 hkn
+    rw [hkn] at hp
+    have hck : v.checked = false := h.notChecked this.1
+    simp only [View.removeOther, ↓reduceIte]
+    refine ⟨⟨fun hx => (by simp_all), fun _ => ⟨this.1, this.2.1⟩⟩,
+      ⟨fun hx => absurd this.2.1 hx, fun hx => (by simp_all), fun hx => (by simp_all)⟩,
+      fun hx => ?_, h.podBound, fun hx => absurd rfl hx, fun hr => ?_, h.encIff, h.encRow,
+      h.oldRec⟩
+    · exact ⟨(h.enc hx).1, (h.enc hx).2.1, fun hn => absurd rfl hn⟩
+    · exact ⟨rfl, (h.noRow hr).2.1, (h.noRow hr).2.2.1, (h.noRow hr).2.2.2⟩
+  · have := hk.1 hkn
+    rw [hkn] at hp
+    have hnew := h.newOk (by rw [this.1]; decide)
+    have hrow : v.row ≠ none := fun hr => by have h0 := (h.noRow hr).1; rw [this.1] at h0; cases h0
+    simp only [View.removeOther, ↓reduceIte]
+    refine ⟨⟨fun _ => this.1, fun hx => (by simp_all)⟩, ⟨fun _ => ⟨hp, this.1⟩, ?_, ?_⟩, h.enc,
+      fun hx => (by cases hx), h.newOk, fun hr => absurd hr hrow, h.encIff, h.encRow, h.oldRec⟩
+    · intro hx
+      try simp only at hx ⊢
+      split at hx
+      · simp [hnew.1] at hx
+      · exact h.kept.2.1 hx
+    · intro hx
+      exact ⟨hp, (h.kept.2.2 hx).2.1, this.1, rfl⟩
+
+/-- The new instance removed while the old one is the primary. -/
+theorem Cl.dropNew {v : View} (h : Cl v) (hp : v.primNew = false) :
+    Cl { v with newSt := .none } := by
+  have hold := h.alive.2 hp
+  have hck : v.checked = false := h.notChecked hold.1
+  refine ⟨⟨fun hx => (by simp_all), fun _ => hold⟩,
+    ⟨fun hx => absurd hold.2 hx, fun hx => (by simp_all), fun hx => (by simp_all)⟩,
+    fun hx => ⟨(h.enc hx).1, (h.enc hx).2.1, fun hn => absurd rfl hn⟩, h.podBound,
+    fun hx => absurd rfl hx, fun hr => ⟨rfl, (h.noRow hr).2.1, (h.noRow hr).2.2.1, (h.noRow hr).2.2.2⟩,
+    h.encIff, h.encRow, h.oldRec⟩
+
+/-- S11 passed. -/
+theorem Cl.check {v : View} (h : Cl v) {x : Body} (hv : v.verified x) :
+    Cl { v with checked := v.checked || x.keepNew } := by
+  obtain ⟨v1, v2, v3, _⟩ := hv
+  refine ⟨h.alive, ⟨h.kept.1, fun hx => ?_, fun hx => ?_⟩, h.enc, h.podBound, h.newOk, h.noRow,
+    h.encIff, h.encRow, h.oldRec⟩
+  · simp [h.kept.2.1 hx]
+  · simp only at hx ⊢
+    cases hc : v.checked
+    · rw [hc] at hx; simp at hx
+      have := v3 hx
+      exact ⟨by rw [v2, hx], v1, this.2.2.1, this.1⟩
+    · exact h.kept.2.2 hc
+
+/-- S13: the old dataset discarded while released, after S11 passed. -/
+theorem Cl.discard {v : View} (h : Cl v) (hr : v.oldPv = .released) (hck : v.checked = true) :
+    Cl { v with oldPv := .gone } := by
+  have k3 := h.kept.2.2 hck
+  have k1 := h.kept.1 (by rw [hr]; decide)
+  exact ⟨⟨fun _ => k1.2, fun hx => (by simp_all)⟩, ⟨fun _ => k1, fun _ => hck, fun _ => k3⟩,
+    h.enc, fun hx => (by simp_all), h.newOk, h.noRow, h.encIff, h.encRow, h.oldRec⟩
+
+/-- A failover while both instances run. -/
+theorem Cl.failover {v : View} (h : Cl v) (hn : v.newSt = .ready) (hp : v.oldPod = true)
+    (hb : v.oldPv = .bound) : Cl { v with primNew := !v.primNew, settled := true } := by
+  have hck := h.notChecked hp
+  exact ⟨⟨fun _ => hn, fun _ => ⟨hp, hb⟩⟩, ⟨fun hx => absurd hb hx, fun hx => (by simp_all),
+    fun hx => (by simp_all)⟩, h.enc, h.podBound, h.newOk, fun hr => (by have := h.noRow hr; simp_all),
+    h.encIff, h.encRow, h.oldRec⟩
+
+/-- A rollback putting the cluster's class back. -/
+theorem Cl.unspec {v : View} (h : Cl v) {x : Body} (ho : OnOld v x) (ok : Bool) :
+    Cl { v with spec := if ok then x.frm.getD v.spec else v.spec } := by
+  obtain ⟨_, _, o3, _, _, o6, o7, _⟩ := ho
+  have hs : (if ok then x.frm.getD v.spec else v.spec) = v.recCls ∨
+      (if ok then x.frm.getD v.spec else v.spec) = v.spec := by
+    cases ok
+    · exact .inr rfl
+    · left; simp [o7, o6]
+  refine ⟨h.alive, h.kept, fun hx => ?_, h.podBound, fun hn => absurd o3 hn, fun hr => ?_, h.encIff,
+    h.encRow, h.oldRec⟩
+  · refine ⟨(h.enc hx).1, ?_, fun hn => absurd o3 hn⟩
+    rcases hs with hs | hs
+    · simp only; rw [hs]; exact (h.enc hx).1
+    · simp only; rw [hs]; exact (h.enc hx).2.1
+  · refine ⟨(h.noRow hr).1, (h.noRow hr).2.1, (h.noRow hr).2.2.1, ?_⟩
+    rcases hs with hs | hs
+    · simp only; rw [hs]
+    · simp only; rw [hs]; exact (h.noRow hr).2.2.2
+
+/-- After a finish: the copy that stayed is the one instance. -/
+theorem Cl.settle {v : View} (h : Cl v) {x : Body} (hv : v.verified x) (hr : v.recCls = x.to) :
+    Cl (v.settle x.keepNew) := by
+  obtain ⟨_, v2, v3, _⟩ := hv
+  cases hkn : x.keepNew
+  · simp only [View.settle, Bool.false_eq_true, ↓reduceIte]; exact h
+  · have := v3 hkn
+    have hnew := h.newOk (by rw [this.2.2.1]; decide)
+    simp only [View.settle, ↓reduceIte]
+    refine ⟨⟨fun hx => (by cases hx), fun _ => ⟨rfl, rfl⟩⟩,
+      ⟨fun hx => absurd rfl hx, fun hx => (by cases hx), fun hx => (by cases hx)⟩, fun hx => ?_,
+      fun _ => rfl, fun hx => absurd rfl hx, fun hrw => ?_, h.encIff, h.encRow, fun ho => ?_⟩
+    · exact ⟨(h.enc hx).1, (h.enc hx).2.1, fun hn => absurd rfl hn⟩
+    · have h0 := (h.noRow hrw).1; rw [this.2.2.1] at h0; cases h0
+    · try simp only at ho
+      rw [this.2.2.2, hr] at ho; exact absurd rfl ho
+
+
+/-- A failover keeps what holds of a run. -/
+theorem Good.failover {v : View} {x : Body} (hg : Good v x) (hn : v.newSt = .ready)
+    (hp : v.oldPod = true) (hb : v.oldPv = .bound) :
+    Good { v with primNew := !v.primNew, settled := true } x := by
+  obtain ⟨hs, ht⟩ := hg
+  refine ⟨?_, ht⟩
+  unfold Sit at hs ⊢
+  cases hpc : x.pc <;> simp only [hpc] at hs ⊢ <;>
+    simp_all [Pre, Mid, Keep, OnOld, View.verified]
+
+/-- The cluster's invariant: what holds of the cluster and the record, and of each run. -/
+def Inv (s : State) : Prop := Cl s.v ∧ ∀ b x, s.body b = some x → Good s.v x
+
+/-- A run at `reconcile` has nothing to keep. -/
+theorem good_reconcile (v : View) (x : Body) : Good v { x with pc := .reconcile } :=
+  ⟨by simp [Sit], fun h => absurd rfl h⟩
+
+/-- Moving a run on keeps the cluster. -/
+@[simp] theorem goto_v (s : State) (b : Slot) (x : Body) (p : Pc) : (s.goto b x p).v = s.v := by
+  cases b <;> rfl
+/-- Ending a run keeps the cluster. -/
+@[simp] theorem endRun_v (s : State) (b : Slot) (x : Body) (a : ASt) : (s.endRun b x a).v = s.v := by
+  cases b <;> rfl
+/-- Replacing a run keeps the cluster. -/
+@[simp] theorem setBody_v (s : State) (b : Slot) (o : Option Body) : (s.setBody b o).v = s.v := by
+  cases b <;> rfl
+
+/-- The invariant after a step of run `b` that leaves the other slot alone. -/
+theorem inv_of {s t : State} (hone : OneMove s) {b : Slot} {x : Body} (hb : s.body b = some x)
+    (hcl : Cl t.v) (hother : ∀ b', b' ≠ b → t.body b' = s.body b')
+    (hnew : ∀ y, t.body b = some y → Good t.v y) : Inv t := by
+  refine ⟨hcl, fun b' y hy => ?_⟩
+  by_cases e : b' = b
+  · subst e; exact hnew y hy
+  · rw [hother b' e] at hy; exact absurd (only_run hone hb b' y hy).1 e
+
+/-- The invariant after a run moves on. -/
+theorem inv_goto {s s' : State} (hone : OneMove s) {b : Slot} {x : Body} (hb : s.body b = some x)
+    (hs : ∀ b, s'.body b = s.body b) (hcl : Cl s'.v) {p : Pc} (hg : Good s'.v { x with pc := p }) :
+    Inv (s'.goto b x p) :=
+  inv_of hone hb (by rw [goto_v]; exact hcl) (fun b' e => by rw [State.goto, body_setBody]; simp [e, hs])
+    (fun y hy => by rw [State.goto, body_setBody] at hy; simp at hy; subst hy; rw [goto_v]; exact hg)
+
+/-- The invariant after a run ends. -/
+theorem inv_endRun {s s' : State} (hone : OneMove s) {b : Slot} {x : Body} (hb : s.body b = some x)
+    (hs : ∀ b, s'.body b = s.body b) (hcl : Cl s'.v) (a : ASt) : Inv (s'.endRun b x a) := by
+  refine inv_of hone hb (by rw [endRun_v]; exact hcl) (fun b' e => ?_) (fun y hy => ?_)
+  · have : (s'.endRun b x a).body b' = (s'.setBody b none).body b' := by cases b' <;> rfl
+    rw [this, body_setBody]; simp [e, hs]
+  · have : (s'.endRun b x a).body b = (s'.setBody b none).body b := by cases b <;> rfl
+    rw [this, body_setBody] at hy; simp at hy
+
+/-- The invariant after a failed step. -/
+theorem inv_failed {s s' : State} (hone : OneMove s) {b : Slot} {x : Body} (hb : s.body b = some x)
+    (hs : ∀ b, s'.body b = s.body b) (hcl : Cl s'.v) : Inv (s'.failed b x) := by
+  unfold State.failed
+  split
+  · exact inv_endRun hone hb hs hcl _
+  · exact inv_goto hone hb hs hcl (good_reconcile _ _)
+
+/-- The invariant with a run replaced by one at another step. -/
+theorem inv_setBody {s : State} (hI : Inv s) (hone : OneMove s) {b : Slot} {x y : Body}
+    (hb : s.body b = some x) (hg : Good s.v y) : Inv (s.setBody b (some y)) :=
+  inv_of hone hb (by rw [setBody_v]; exact hI.1) (fun b' e => by rw [body_setBody]; simp [e])
+    (fun z hz => by rw [body_setBody] at hz; simp at hz; subst hz; rw [setBody_v]; exact hg)
+
+/-- The invariant when neither the cluster nor the runs change. -/
+theorem Inv.same {s t : State} (h : Inv s) (hv : t.v = s.v) (hb : ∀ b, t.body b = s.body b) : Inv t :=
+  ⟨hv ▸ h.1, fun b x hx => hv ▸ h.2 b x (hb b ▸ hx)⟩
+
+/-- The cluster's invariant at the start. -/
+theorem inv_init (c : Cls) (e : Bool) : Inv (init c e) := by
+  refine ⟨⟨⟨fun h => (by cases h), fun _ => ⟨rfl, rfl⟩⟩, ⟨fun h => absurd rfl h, fun h => (by cases h),
+    fun h => (by cases h)⟩, fun h => ?_, fun _ => rfl, fun h => absurd rfl h,
+    fun _ => ⟨rfl, rfl, rfl, rfl⟩, ?_, fun h => .inl rfl, fun h => absurd rfl h⟩,
+    fun b x hx => by cases b <;> simp [State.body, init] at hx⟩
+  · simp_all [init]
+  · simp [init]
+
+
+/-- Removing a copy keeps the class on record. -/
+@[simp] theorem removeOther_recCls (v : View) (k : Bool) : (v.removeOther k).recCls = v.recCls := by
+  unfold View.removeOther; split <;> rfl
+/-- Removing a copy keeps the plan row. -/
+@[simp] theorem removeOther_rowTo (v : View) (k : Bool) : (v.removeOther k).rowTo = v.rowTo := by
+  unfold View.removeOther; split <;> rfl
+
+/-- Removing the copy that doesn't stay keeps the one that does. -/
+theorem Keep.remove {v : View} {x : Body} (h : Keep v x) : Keep (v.removeOther x.keepNew) x := by
+  obtain ⟨k1, k2⟩ := h
+  rcases Bool.eq_false_or_eq_true x.keepNew with hk | hk
+  · simp only [View.removeOther, hk, ↓reduceIte]
+    exact ⟨fun _ => k1 hk, fun h => (by rw [hk] at h; cases h)⟩
+  · simp only [View.removeOther, hk, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨fun h => (by rw [hk] at h; cases h), fun _ => k2 hk⟩
+
+/-- What holds of a run at a step, read from the step's situation. -/
+theorem good_at {v : View} {y : Body} {p : Pc} (hpc : y.pc = p) (hs : Sit v { y with pc := p })
+    (ht : p ≠ .reconcile → y.to = v.rowTo) : Good v y := by
+  obtain ⟨pc, a, f, r, fr, t, k⟩ := y
+  simp only at hpc; subst hpc
+  exact ⟨hs, ht⟩
+
+/-- A run's situation, at the step it is at. -/
+theorem Good.at {v : View} {x : Body} {p : Pc} (hg : Good v x) (hpc : x.pc = p) :
+    Sit v { x with pc := p } := by
+  subst hpc; exact hg.1
+
+/-- Each step keeps the cluster's invariant. -/
+theorem Inv.step {G : Guards} {s t : State} (hA : ActInv s) (hI : Inv s) (hst : Step G s t) :
+    Inv t := by
+  have hone := hA.one
+  have hgood := hI.2
+  have hcl := hI.1
+  cases hst with
+  | reqCheck _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | reqCreate _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | recRequest _ _ _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | stale _ _ _ _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | jobDrop _ _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | mvRefuse _ _ _ _ _ _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | rcIdle _ _ _ _ _ _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | encFlip => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | manualRemove _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | otherCheck _ _ _ _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | otherHold _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | otherEnd _ => exact hI.same rfl (fun b => by cases b <;> rfl)
+  | mvResume j hm _ _ _ _ _ =>
+    refine ⟨hcl, fun b y hy => ?_⟩
+    cases b
+    · simp [State.body] at hy; subst hy; exact ⟨by simp [Sit], fun h => absurd rfl h⟩
+    · exact hgood .rc y hy
+  | rcStart j hr _ _ _ _ _ =>
+    refine ⟨hcl, fun b y hy => ?_⟩
+    cases b
+    · exact hgood .mv y hy
+    · simp [State.body] at hy; subst hy; exact ⟨by simp [Sit], fun h => absurd rfl h⟩
+  | mvPlan j hm hj hk _ _ _ hplan =>
+    obtain ⟨_, _, hne, hcln, hneq, henc⟩ := hplan
+    have he : s.v.recCls ≠ .enc := fun e => henc ⟨e, fun e2 => hneq (by rw [e, e2])⟩
+    have hrc : s.rc = none := by
+      cases hr' : s.rc with
+      | none => rfl
+      | some z =>
+        exfalso
+        have := hA.rcAct z.act (by simp [hr'])
+        have hij : z.act ≠ j := fun e => by rw [e] at this; rw [this.2.1] at hk; cases hk
+        exact hne z.act this.1 hij this.2.2
+    have ⟨c1, c2, c3, c4, c5, c6, c7, c8⟩ := hcln
+    refine ⟨hcl.plan hcln s.target he, fun b y hy => ?_⟩
+    cases b
+    · simp [State.body] at hy; subst hy
+      exact ⟨⟨⟨c1, c2, c3, c4, c6, c7, rfl, rfl, hneq, he, rfl, rfl⟩, c5, c8⟩, fun _ => rfl⟩
+    · simp [State.body, State.dequeue, hrc] at hy
+  | cut b x hb =>
+    exact Inv.same (inv_endRun hone hb (fun _ => rfl) hcl .failure) (by cases b <;> rfl)
+      (fun b' => by cases b <;> cases b' <;> rfl)
+  | s1cut b x hb _ =>
+    exact Inv.same (inv_endRun hone hb (fun _ => rfl) hcl .failure) (by cases b <;> rfl)
+      (fun b' => by cases b <;> cases b' <;> rfl)
+  | s1ok b x hb hpc _ _ =>
+    have hg := hgood b x hb
+    have hs : Sit s.v { x with pc := .s3 } := by
+      have := hg.at hpc; unfold Sit at this ⊢; exact this
+    exact Inv.same (inv_goto hone hb (fun _ => rfl) hcl
+      ⟨hs, fun _ => hg.2 (by rw [hpc]; decide)⟩) (by cases b <;> rfl)
+      (fun b' => by cases b <;> cases b' <;> rfl)
+  | s1busy b x hb _ _ _ =>
+    exact Inv.same (inv_goto hone hb (fun _ => rfl) hcl (good_reconcile _ _)) (by cases b <;> rfl)
+      (fun b' => by cases b <;> cases b' <;> rfl)
+  | s1refused b x hb _ _ =>
+    exact Inv.same (inv_goto hone hb (fun _ => rfl) hcl (good_reconcile _ _)) (by cases b <;> rfl)
+      (fun b' => by cases b <;> cases b' <;> rfl)
+  | s3 b x ok ap hb hpc =>
+    have hg := hgood b x hb
+    have ⟨hp, _, hsp⟩ := hg.at hpc
+    have hn : s.v.newSt = .none := hp.2.2.2.2.1
+    cases ok <;> simp only [Bool.false_eq_true, ↓reduceIte]
+    · exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.retain hn _)
+    · refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.retain hn _) ⟨?_, ?_⟩
+      · exact ⟨hp, by cases s.v.retain <;> rfl, hsp⟩
+      · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | s4 b x ok ap hb hpc =>
+    have hg := hgood b x hb
+    have ⟨hp, hr, _⟩ := hg.at hpc
+    have ⟨_, _, _, _, p5, _, p7, _, _, p10, _, _⟩ := hp
+    have hee : s.v.everEnc = false := by
+      cases hx : s.v.everEnc
+      · rfl
+      · exact absurd (hcl.encIff.1 hx) p10
+    have hrow : s.v.row ≠ none := by rw [p7]; exact fun h => (by cases h)
+    cases ok <;> simp only [Bool.false_eq_true, ↓reduceIte]
+    · exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.spec p5 hrow hee _)
+    · refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.spec p5 hrow hee _) ⟨?_, ?_⟩
+      · exact ⟨hp, hr, by simp [State.setV]⟩
+      · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | s5ok b x hb hpc _ =>
+    have hg := hgood b x hb
+    have ⟨hp, hr, hsp⟩ := hg.at hpc
+    have ⟨_, p2, p3, p4, _, p6, p7, p8, p9, p10, p11, p12⟩ := hp
+    refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.replica hp hr hsp .ready) ⟨?_, ?_⟩
+    · exact ⟨p2, p3, p4, rfl, hsp, p6, p7, p8, p9, p10, p11, p12⟩
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | s5fail b x n hb hpc =>
+    have hs := (hgood b x hb).at hpc
+    exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.replica hs.1 hs.2.1 hs.2.2 n)
+  | s6ok b x hb hpc _ =>
+    have hg := hgood b x hb
+    refine inv_goto hone hb (fun _ => rfl) hcl ⟨?_, ?_⟩
+    · have := hg.at hpc; unfold Sit at this ⊢; exact this
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | s6fail b x hb _ => exact inv_failed hone hb (fun _ => rfl) hcl
+  | s7ok b x hb hpc hn =>
+    have hg := hgood b x hb
+    have hm : Mid s.v x := hg.at hpc
+    have ⟨_, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12⟩ := hm
+    refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl)
+      (hcl.switch hm true true (fun _ => hn) (fun h => (by cases h))) ⟨?_, ?_⟩
+    · exact ⟨m9, m12, hn, m5, fun _ => ⟨rfl, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12⟩⟩
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | s7fail b x pn sd hb hpc h1 h2 =>
+    have hm : Mid s.v x := (hgood b x hb).at hpc
+    exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.switch hm pn sd h1 h2)
+  | s8 b x ok ap hb hpc =>
+    have hg := hgood b x hb
+    have ⟨_, hk, hn, hc, _⟩ := hg.at hpc
+    have hto : x.to = s.v.rowTo := hg.2 (by rw [hpc]; decide)
+    have hrec := hcl.record hn hc hto
+    cases ok <;> cases ap <;>
+      simp only [Bool.false_eq_true, Bool.or_false, Bool.or_true, Bool.false_or, ↓reduceIte]
+    · exact inv_failed hone hb (fun _ => rfl) hcl
+    · exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) hrec
+    · refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) hrec ⟨?_, fun _ => hto⟩
+      exact ⟨rfl, fun _ => ⟨hn, hc⟩, fun h => (by rw [hk] at h; cases h)⟩
+    · refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) hrec ⟨?_, fun _ => hto⟩
+      exact ⟨rfl, fun _ => ⟨hn, hc⟩, fun h => (by rw [hk] at h; cases h)⟩
+  | s9ok b x hb hpc hp =>
+    have hg := hgood b x hb
+    have hs : s.v.recCls = x.to ∧ Keep s.v x := hg.at hpc
+    have hto : x.to = s.v.rowTo := hg.2 (by rw [hpc]; decide)
+    refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.remove hs.2 hp) ⟨?_, ?_⟩
+    · exact ⟨by show (s.v.removeOther x.keepNew).recCls = x.to; rw [removeOther_recCls]; exact hs.1,
+        hs.2.remove⟩
+    · exact fun _ => by show x.to = (s.v.removeOther x.keepNew).rowTo; rw [removeOther_rowTo]; exact hto
+  | s9dropNew b x hb _ _ hp =>
+    exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.dropNew hp)
+  | s9fail b x ap hb hpc =>
+    have hs : s.v.recCls = x.to ∧ Keep s.v x := (hgood b x hb).at hpc
+    split
+    · rename_i hc
+      have hp : s.v.primNew = x.keepNew := by simp at hc; exact hc.2
+      exact inv_failed (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.remove hs.2 hp)
+    · exact inv_failed hone hb (fun _ => rfl) hcl
+  | s11ok b x hb hpc hv =>
+    have hg := hgood b x hb
+    have hs : s.v.recCls = x.to ∧ Keep s.v x := hg.at hpc
+    refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.check hv) ⟨?_, ?_⟩
+    · refine ⟨hv, hs.1, fun h => ?_⟩
+      show (s.v.checked || x.keepNew) = true
+      have h' : x.keepNew = true := h
+      rw [h']; cases s.v.checked <;> rfl
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | s11stuck b x hb _ => exact inv_endRun hone hb (fun _ => rfl) hcl _
+  | finish b x hb hpc =>
+    have hg := hgood b x hb
+    refine inv_goto hone hb (fun b => body_release _ _ _) hcl ⟨?_, ?_⟩
+    · have := hg.at hpc; unfold Sit at this ⊢; exact this
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | s13 b x ok hb hpc =>
+    have hg := hgood b x hb
+    have ⟨hv, hr, hck⟩ : s.v.verified x ∧ s.v.recCls = x.to ∧ (x.keepNew = true → s.v.checked = true) :=
+      hg.at hpc
+    have hto : x.to = s.v.rowTo := hg.2 (by rw [hpc]; decide)
+    split
+    · rename_i hc
+      obtain ⟨_, _, _, hrel⟩ := hc
+      have hkn : x.keepNew = true := by
+        cases hk : x.keepNew
+        · have := (hv.2.2.2 hk).2.2.1; rw [hrel] at this; cases this
+        · rfl
+      have ⟨v1, v2, v3, _⟩ := hv
+      have h3 := v3 hkn
+      refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.discard hrel (hck hkn))
+        ⟨?_, fun _ => hto⟩
+      exact ⟨⟨v1, v2, fun _ => ⟨h3.1, fun h => (by cases h), h3.2.2⟩,
+        fun h => (by rw [hkn] at h; cases h)⟩, hr, fun _ => hck hkn⟩
+    · exact inv_goto hone hb (fun _ => rfl) hcl ⟨⟨hv, hr, hck⟩, fun _ => hto⟩
+  | done b x hb hpc =>
+    have hs : s.v.verified x ∧ s.v.recCls = x.to ∧ (x.keepNew = true → s.v.checked = true) :=
+      (hgood b x hb).at hpc
+    exact inv_endRun hone hb (fun b => by cases b <;> rfl) (hcl.settle hs.1 hs.2.1) _
+  | recStuck b x hb _ => exact inv_endRun hone hb (fun _ => rfl) hcl _
+  | recForward b x hb _ hset hprim =>
+    refine inv_setBody hI hone hb ?_
+    by_cases hr : s.v.recCls = s.v.rowTo
+    · refine good_at (p := .s9) (by simp [hr]) ⟨hr, fun hpn => ?_, fun hpn => ?_⟩ (fun _ => rfl)
+      · have hpn' : s.v.primNew = true := hpn
+        simp only [View.primCls, hpn', ↓reduceIte] at hprim
+        exact ⟨hcl.alive.1 hpn', hprim⟩
+      · have hpn' : s.v.primNew = false := hpn
+        simp only [View.primCls, hpn', Bool.false_eq_true, ↓reduceIte] at hprim
+        exact ⟨(hcl.alive.2 hpn').1, (hcl.alive.2 hpn').2, hprim⟩
+    · have hpn : s.v.primNew = true := by
+        cases hpn : s.v.primNew
+        · simp only [View.primCls, hpn, Bool.false_eq_true, ↓reduceIte] at hprim
+          have hrow := hcl.oldRec (fun e => hr (by rw [← e, hprim]))
+          simp only [View.rowTo, hrow] at hprim hr
+          exact absurd trivial hr
+        · rfl
+      simp only [View.primCls, hpn, ↓reduceIte] at hprim
+      exact good_at (p := .s8) (by simp [hr])
+        ⟨hr, hpn, hcl.alive.1 hpn, hprim, fun h => (by cases h)⟩ (fun _ => rfl)
+  | recBack b x c hb _ hset _ hne hrc hprim =>
+    refine inv_setBody hI hone hb (good_at (p := .rbScale) rfl ⟨by rw [hrc], ?_, by rw [hrc]; exact hne⟩
+      (fun _ => rfl))
+    cases hpn : s.v.primNew
+    · simp only [View.primCls, hpn, Bool.false_eq_true, ↓reduceIte] at hprim
+      rw [hprim, hrc]
+    · exfalso
+      simp only [View.primCls, hpn, ↓reduceIte] at hprim
+      have hnew := hcl.newOk (by rw [hcl.alive.1 hpn]; decide)
+      have : s.v.rowTo = s.v.newCls := by simp [View.rowTo, hnew.2.2]
+      exact hne (by rw [this, hprim])
+  | rbScaleOk b x hb hpc hp hset =>
+    have hg := hgood b x hb
+    have ⟨h1, h2, h3⟩ : x.frm = some s.v.recCls ∧ s.v.oldCls = s.v.recCls ∧ s.v.recCls ≠ x.to :=
+      hg.at hpc
+    have hold := hcl.alive.2 hp
+    refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.dropNew hp) ⟨?_, ?_⟩
+    · exact ⟨hp, hset, rfl, hold.1, hold.2, h2.symm, by simp only [State.setV]; rw [h1, h2],
+        by simp only [State.setV]; rw [h2]; exact h3⟩
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | rbScaleFail b x ap hb _ =>
+    split
+    · rename_i hc
+      have hp : s.v.primNew = false := by simp at hc; exact hc.2
+      exact inv_endRun hone hb (fun b => by cases b <;> rfl) (hcl.dropNew hp) _
+    · exact inv_endRun hone hb (fun _ => rfl) hcl _
+  | rbClass b x ok hb hpc =>
+    have hg := hgood b x hb
+    have hs : OnOld s.v x := hg.at hpc
+    refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.unspec hs ok) ⟨?_, ?_⟩
+    · exact hs
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | rbPv b x ok hb hpc =>
+    have hg := hgood b x hb
+    have hs : OnOld s.v x := hg.at hpc
+    refine inv_goto (s' := s.setV _) hone hb (fun b => by cases b <;> rfl) (hcl.retain hs.2.2.1 _) ⟨?_, ?_⟩
+    · exact hs
+    · exact fun _ => hg.2 (by rw [hpc]; decide)
+  | rbStatus b x hb _ => exact inv_endRun hone hb (fun b => body_release _ _ _) hcl _
+  | failover hn hp hb =>
+    exact ⟨hcl.failover hn hp hb, fun b y hy => (hgood b y hy).failover hn hp hb⟩
+
+/-- The cluster's invariant holds in every reachable state. -/
+theorem inv_reachable {G : Guards} {c : Cls} {e : Bool} {s : State} (h : Reachable G c e s) :
+    Inv s := by
+  induction h with
+  | init => exact inv_init c e
+  | step hr hst ih => exact ih.step (actInv_reachable hr) hst
+
 end ZektorVerified.Processes.StorageMove
