@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1102" height="758" viewBox="0 0 1102 758" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
 <rect width="1102" height="758" rx="14" fill="#ffffff" stroke="#d0d7de"/>
 <text x="24" y="44" font-size="22" font-weight="700" fill="#1f2328">What is proven in Lean, and what is open</text>
-<text x="24" y="70" font-size="14" fill="#59636e">104 theorems, standard axioms only · each proven function also run against the backend on 20,000 random cases</text>
+<text x="24" y="70" font-size="14" fill="#59636e">123 theorems, standard axioms only · each proven function also run against the backend on 20,000 random cases</text>
 <text x="24" y="110" font-size="16" font-weight="700" fill="#1f2328">Billing</text>
 <text x="24" y="129" font-size="12.5" fill="#59636e">invoices, in whole cents</text>
 <rect x="24" y="142" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>

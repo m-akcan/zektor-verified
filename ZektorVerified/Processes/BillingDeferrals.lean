@@ -299,6 +299,7 @@ end
 
 /-- One step. -/
 inductive Step (P : Params) : State → State → Prop
+  /-- A month passes. -/
   | timePasses (s : State) : Step P s (tick s)
   /-- Bill `m` finds a lost payment of an invoice it would replace and adopts it. -/
   | billAdopts (s : State) (m : Nat) (choose : Nat → Nat) :
