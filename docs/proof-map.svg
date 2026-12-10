@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1102" height="758" viewBox="0 0 1102 758" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
 <rect width="1102" height="758" rx="14" fill="#ffffff" stroke="#d0d7de"/>
 <text x="24" y="44" font-size="22" font-weight="700" fill="#1f2328">What is proven in Lean, and what is open</text>
-<text x="24" y="70" font-size="14" fill="#59636e">123 theorems, standard axioms only · each proven function also run against the backend on 20,000 random cases</text>
+<text x="24" y="70" font-size="14" fill="#59636e">208 theorems, standard axioms only · each proven function also run against the backend on 20,000 random cases</text>
 <text x="24" y="110" font-size="16" font-weight="700" fill="#1f2328">Billing</text>
 <text x="24" y="129" font-size="12.5" fill="#59636e">invoices, in whole cents</text>
 <rect x="24" y="142" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
@@ -63,9 +63,10 @@
 <rect x="828" y="142" width="250" height="66" rx="9" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.4"/>
 <text x="840" y="172" font-size="14" font-weight="600" fill="#1e3a8a">Database lifecycle</text>
 <text x="840" y="190" font-size="12.5" fill="#1e3a8a">create, move, upgrade, delete</text>
-<rect x="828" y="220" width="250" height="66" rx="9" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.4"/>
-<text x="840" y="250" font-size="14" font-weight="600" fill="#1e3a8a">Payments</text>
-<text x="840" y="268" font-size="12.5" fill="#1e3a8a">dunning and Mollie webhooks</text>
+<rect x="828" y="220" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
+<text x="840" y="242" font-size="14" font-weight="600" fill="#14532d">Deferred months and dunning</text>
+<text x="840" y="260" font-size="12.5" fill="#14532d">paid once, credit kept, every</text>
+<text x="840" y="276" font-size="12.5" fill="#14532d">month accounted, any months</text>
 <rect x="828" y="298" width="250" height="66" rx="9" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.4"/>
 <text x="840" y="328" font-size="14" font-weight="600" fill="#1e3a8a">HA switchover, major upgrade,</text>
 <text x="840" y="346" font-size="12.5" fill="#1e3a8a">free trials</text>
