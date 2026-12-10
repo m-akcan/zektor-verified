@@ -11,10 +11,10 @@ names the backend method each step stands for.
 
 ![What is proven in Lean, and what is open](docs/proof-map.svg)
 
-Of the processes, a billing month is proven in Lean for any number of requests. Deferred months and
-dunning are partly proven, for any number of months. The others are model-checked with TLA+ in the
-backend repo, for a few customers, months and requests. Capacity has concurrency tests on a real
-Postgres, and the permission matrix is tested exhaustively (5,031 combinations).
+Of the processes, a billing month is proven in Lean for any number of requests, and deferred months
+and dunning for any number of months. The others are model-checked with TLA+ in the backend repo,
+for a few customers, months and requests. Capacity has concurrency tests on a real Postgres, and
+the permission matrix is tested exhaustively (5,031 combinations).
 
 ## Results
 
@@ -22,8 +22,8 @@ Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 123 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 123) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 11 need none |
+| `lake build` (every proof) | 209 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 209) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 18 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -141,11 +141,16 @@ any amount.
 
 | Theorem | Says |
 |---|---|
+| `monthAccounted_invariant` | Every month with usage, once billed or deferred, is on exactly one invoice that counts; or on none, and still deferred or on a failed invoice waiting to be billed again. |
+| `paidOnce_invariant` | No month is paid twice: by two payments, or by a payment and by credit. |
+| `creditKept_invariant` | Credit is never created or lost: the account plus what the invoices hold (except failed ones a newer invoice replaced) is what the customer started with. |
+| `deferralBillable_invariant` | A deferral still open when a later month is billed can be billed by itself: Bill's guard holds, so it adopts, refuses, defers or invoices (`canBill_step`). |
 | `noWrongRefusal_invariant` | Bill never refuses with "bill X first" for a month X that is billed. |
 | `paidNotDeleted_invariant` | Dunning never deletes the databases of a customer who paid the dunning invoice, here or at Mollie. |
 | `unbilledAutoWithinCap_invariant` | Automatic deferrals that no invoice has taken never exceed the cap. |
 | `deferralCap_breaks` | `DeferralCap` itself breaks with four months. Bill defers M1, invoices M2 with it, then defers M3 and M4, each within the cap. M2's invoice then fails and nothing collects it, so M1 opens again: three deferred months, with a cap of two. |
 | `monthAccountedAsWorded_breaks` | `MonthAccounted` as first worded breaks in one step, by design: a refused payment leaves the month on a failed invoice nothing collects, waiting to be billed again. |
+| `deferralAgeAsWorded_breaks` | `DeferralAgeAsWorded` breaks, by design: billing is an admin's click, so a small deferred month with no later usage stays open while months pass. |
 
 Each step names the method it models (`MonthlyBilling.ProcessCustomerBilling` and `DeferCustomer`,
 `PaymentWebhookHandler.HandlePaymentWebhook`, `BillingPayments.CreateOutstandingPayment`,
@@ -155,7 +160,11 @@ bill takes and the month billed. The TLA+ model only checks the months after the
 Left out, as in the TLA+ model: a payment Mollie is still collecting when a case is due, refunds
 and chargebacks, card checks, and when money was received.
 
-Not proven yet: `MonthAccounted`, `PaidOnce`, `CreditKept` and `DeferralBillable`.
+The first four rest on one invariant (`MInv` in `BillingDeferralsMoney.lean`). Its core: of two
+invoices that hold a common month, the older one is failed, collected by no case, holds no credit,
+and every payment for it failed. A bill keeps this because the invoice it creates holds no month
+of an invoice that counts, and every failed invoice it overlaps is one it replaces or one already
+replaced.
 
 ## How it reaches C#
 

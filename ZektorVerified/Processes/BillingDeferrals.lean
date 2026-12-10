@@ -413,6 +413,8 @@ def MonthAccountedAsWorded (P : Params) (s : State) : Prop :=
 
 /-! ## Frames: what a step leaves alone -/
 
+/-- A webhook changes only invoices, the case and the mandate: not the month, credit, payments,
+deferrals, or the refusal and deletion flags. -/
 theorem settle_frame (s : State) (i p : Nat) (rec : Invoice) (stored : Bool) :
     (settle s i p rec stored).now = s.now ∧ (settle s i p rec stored).credit = s.credit ∧
     (settle s i p rec stored).payments = s.payments ∧
@@ -428,6 +430,8 @@ theorem settle_frame (s : State) (i p : Nat) (rec : Invoice) (stored : Bool) :
       · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- A bill that invoices keeps the month, the deferrals and the refusal and deletion flags, and
+records the new invoice as where its deferrals were billed. -/
 theorem invoice_frame (P : Params) (s : State) (m : Nat) (D R : List Nat) (o : Outcome) :
     (invoice P s m D R o).now = s.now ∧ (invoice P s m D R o).deferred = s.deferred ∧
     (invoice P s m D R o).wrongRefusal = s.wrongRefusal ∧
@@ -453,15 +457,19 @@ theorem gap_not_existing (P : Params) (s : State) (m : Nat) :
     List.any_eq_false] at hdD
   exact absurd (by simp [hdk, hk]) (hdD.2.2 k hkm)
 
+/-- A webhook never marks a wrong refusal. -/
 @[simp] theorem settle_wrongRefusal (s : State) (i p : Nat) (rec : Invoice) (stored : Bool) :
     (settle s i p rec stored).wrongRefusal = s.wrongRefusal := (settle_frame s i p rec stored).2.2.2.2.2.1
 
+/-- A webhook never deletes databases. -/
 @[simp] theorem settle_paidDeleted (s : State) (i p : Nat) (rec : Invoice) (stored : Bool) :
     (settle s i p rec stored).paidDeleted = s.paidDeleted := (settle_frame s i p rec stored).2.2.2.2.2.2
 
+/-- A bill that invoices never marks a wrong refusal. -/
 @[simp] theorem invoice_wrongRefusal (P : Params) (s : State) (m : Nat) (D R : List Nat) (o : Outcome) :
     (invoice P s m D R o).wrongRefusal = s.wrongRefusal := (invoice_frame P s m D R o).2.2.1
 
+/-- A bill that invoices never deletes databases. -/
 @[simp] theorem invoice_paidDeleted (P : Params) (s : State) (m : Nat) (D R : List Nat) (o : Outcome) :
     (invoice P s m D R o).paidDeleted = s.paidDeleted := (invoice_frame P s m D R o).2.2.2.1
 
@@ -522,6 +530,7 @@ structure CapInv (P : Params) (s : State) : Prop where
   not_deferred_no_invoice : ∀ d, s.deferred d = .no → s.defInv d = 0
   within : UnbilledAutoWithinCap P s
 
+/-- Before any billing, what the cap's guard keeps holds. -/
 theorem capInv_init (P : Params) (c : Int) : CapInv P (init c) where
   deferred_lt := by simp [init]
   not_deferred_no_invoice := by simp [init]
@@ -547,6 +556,7 @@ theorem not_deferred_of_defers {P : Params} {s : State} {m : Nat}
   · simp only [defers, Bool.and_eq_true, Bool.not_eq_true'] at hd
     simp [laterBilled, hd.2] at h
 
+/-- Every step keeps what the cap's guard keeps. -/
 theorem Step.capInv {P : Params} {s t : State} (hst : Step P s t) (h : CapInv P s) : CapInv P t := by
   cases hst with
   | timePasses =>
