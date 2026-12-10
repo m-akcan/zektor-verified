@@ -491,6 +491,169 @@ theorem paidNotDeleted_invariant (h : Reachable P c s) : PaidNotDeleted s := by
   | init => rfl
   | step _ hst ih => exact hst.paidNotDeleted ih
 
+/-! ## What the cap's guard keeps -/
+
+/-- Counting along a list without repeats: a test that holds only where another does, or at one
+element `m`, holds at most once more. -/
+theorem countP_le_succ {l : List Nat} {p q : Nat → Bool} {m : Nat} (hl : l.Nodup)
+    (h : ∀ d ∈ l, q d = true → p d = true ∨ d = m) : l.countP q ≤ l.countP p + 1 := by
+  induction l with
+  | nil => simp
+  | cons x t ih =>
+    have ht : t.Nodup := (List.nodup_cons.1 hl).2
+    have ih := ih ht (fun d hd => h d (List.mem_cons_of_mem _ hd))
+    simp only [List.countP_cons]
+    by_cases hq : q x = true
+    · rcases h x List.mem_cons_self hq with hp | rfl
+      · simp [hq, hp]; omega
+      · have hnot : x ∉ t := (List.nodup_cons.1 hl).1
+        have : t.countP q ≤ t.countP p := List.countP_mono_left fun d hd hqd => by
+          rcases h d (List.mem_cons_of_mem _ hd) hqd with hp | rfl
+          · exact hp
+          · exact absurd hd hnot
+        simp [hq]; split <;> omega
+    · simp [hq]; split <;> omega
+
+/-- The facts the cap's guard needs: a deferred month is a finished one, a month not deferred is
+on no invoice, and automatic deferrals on no invoice are within the cap. -/
+structure CapInv (P : Params) (s : State) : Prop where
+  deferred_lt : ∀ d, s.deferred d ≠ .no → d < s.now
+  not_deferred_no_invoice : ∀ d, s.deferred d = .no → s.defInv d = 0
+  within : UnbilledAutoWithinCap P s
+
+theorem capInv_init (P : Params) (c : Int) : CapInv P (init c) where
+  deferred_lt := by simp [init]
+  not_deferred_no_invoice := by simp [init]
+  within := by
+    unfold UnbilledAutoWithinCap init
+    rw [List.filter_eq_nil_iff.2 (fun _ _ => by simp)]
+    exact Nat.zero_le _
+
+/-- A step that leaves months, deferrals and the invoices they were billed on alone keeps the
+invariant. -/
+theorem CapInv.of_eq {P : Params} {s t : State} (h : CapInv P s) (hn : t.now = s.now)
+    (hd : t.deferred = s.deferred) (hi : t.defInv = s.defInv) : CapInv P t where
+  deferred_lt := by rw [hd, hn]; exact h.deferred_lt
+  not_deferred_no_invoice := by rw [hd, hi]; exact h.not_deferred_no_invoice
+  within := by unfold UnbilledAutoWithinCap; rw [hd, hi, hn]; exact h.within
+
+/-- Bill defers month `m` only when it was not deferred: else a later month is billed. -/
+theorem not_deferred_of_defers {P : Params} {s : State} {m : Nat}
+    (hg : s.deferred m = .no ∨ laterBilled s m = true) (hd : defers P s m (openDefs s m) = true) :
+    s.deferred m = .no := by
+  rcases hg with h | h
+  · exact h
+  · simp only [defers, Bool.and_eq_true, Bool.not_eq_true'] at hd
+    simp [laterBilled, hd.2] at h
+
+theorem Step.capInv {P : Params} {s t : State} (hst : Step P s t) (h : CapInv P s) : CapInv P t := by
+  cases hst with
+  | timePasses =>
+    refine ⟨fun d hd => Nat.lt_succ_of_lt (h.deferred_lt d hd), h.not_deferred_no_invoice, ?_⟩
+    unfold UnbilledAutoWithinCap
+    have hnow : s.deferred s.now = .no := by
+      cases hd : s.deferred s.now with
+      | no => rfl
+      | _ => exact absurd (h.deferred_lt _ (by simp [hd])) (Nat.lt_irrefl _)
+    simp only [tick, List.range_succ, List.filter_append, List.length_append]
+    have := h.within; unfold UnbilledAutoWithinCap at this
+    simp [hnow]; exact this
+  | billAdopts => exact h.of_eq rfl rfl rfl
+  | billRefuses => exact h.of_eq rfl rfl rfl
+  | billDefers m hm _ hg _ _ _ hdef =>
+    have hno := not_deferred_of_defers hg hdef
+    refine ⟨?_, ?_, ?_⟩
+    · intro d hd; simp only [deferAs] at hd ⊢; split at hd
+      · omega
+      · exact h.deferred_lt d hd
+    · intro d hd; simp only [deferAs] at hd ⊢; split at hd
+      · cases hd
+      · exact h.not_deferred_no_invoice d hd
+    · unfold UnbilledAutoWithinCap
+      simp only [deferAs]
+      have hopen : ((List.range s.now).filter fun d => s.deferred d == .auto && s.defInv d == 0).length
+          < P.cap := by
+        have hlt : (allOpenDefs s).length < P.cap := by
+          simp only [defers, Bool.and_eq_true, decide_eq_true_eq] at hdef; exact hdef.1.1.2
+        refine Nat.lt_of_le_of_lt ?_ hlt
+        simp only [allOpenDefs, ← List.countP_eq_length_filter]
+        refine List.countP_mono_left fun d _ hd => ?_
+        simp only [Bool.and_eq_true, beq_iff_eq] at hd
+        simp [openDeferral, hd.1, hd.2]
+      rw [← List.countP_eq_length_filter] at hopen ⊢
+      refine Nat.le_trans (countP_le_succ (m := m) List.nodup_range fun d _ hd => ?_) hopen
+      by_cases e : d = m
+      · exact Or.inr e
+      · simp [e] at hd; exact Or.inl (by simp [hd])
+  | billInvoices m o hm _ _ _ _ _ _ =>
+    have hf := invoice_frame P s m (openDefs s m) (replaced s m (openDefs s m)) o
+    refine ⟨?_, ?_, ?_⟩
+    · rw [hf.2.1, hf.1]; exact h.deferred_lt
+    · intro d hd
+      rw [hf.2.1] at hd
+      rw [hf.2.2.2.2]
+      have hnot : (openDefs s m).contains d = false := by
+        rw [Bool.eq_false_iff]; intro hc
+        simp only [List.contains_iff_mem, openDefs, List.mem_filter, Bool.and_eq_true, openDeferral,
+          bne_iff_ne] at hc
+        exact hc.2.1.1 hd
+      dsimp only
+      rw [ite_eq_right_iff.2 (fun hc => absurd hc ?_)]
+      · exact h.not_deferred_no_invoice d hd
+      · intro hc
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hc
+        rcases hc with hc | ⟨rfl, hc⟩
+        · rw [hc] at hnot; cases hnot
+        · exact hc hd
+    · unfold UnbilledAutoWithinCap
+      rw [hf.2.1, hf.1, hf.2.2.2.2]
+      refine Nat.le_trans ?_ h.within
+      simp only [← List.countP_eq_length_filter]
+      refine List.countP_mono_left fun d _ hd => ?_
+      simp only [Bool.and_eq_true, beq_iff_eq] at hd ⊢
+      split at hd
+      · exact absurd hd.2 (by omega)
+      · exact hd
+  | adminDefers m hm _ hno _ _ _ _ _ =>
+    refine ⟨?_, ?_, ?_⟩
+    · intro d hd; simp only [deferAs] at hd ⊢; split at hd
+      · omega
+      · exact h.deferred_lt d hd
+    · intro d hd; simp only [deferAs] at hd ⊢; split at hd
+      · cases hd
+      · exact h.not_deferred_no_invoice d hd
+    · unfold UnbilledAutoWithinCap
+      refine Nat.le_trans (Nat.le_of_eq ?_) h.within
+      simp only [deferAs]
+      congr 1
+      refine List.filter_congr fun d _ => ?_
+      by_cases e : d = m
+      · subst e; simp only [hno, ite_true]; rfl
+      · simp [e]
+  | mollieSettles => exact h.of_eq rfl rfl rfl
+  | webhook p q i v stored =>
+    have hf := settle_frame s i p v stored
+    exact h.of_eq hf.1 hf.2.2.2.1 hf.2.2.2.2.1
+  | webhookAdopts p q v stored =>
+    have hf := settle_frame s q.inv p { v with pay := p, status := .pending } stored
+    exact h.of_eq hf.1 hf.2.2.2.1 hf.2.2.2.2.1
+  | customerSettlesPaid => exact h.of_eq rfl rfl rfl
+  | customerPaysOutstanding => exact h.of_eq rfl rfl rfl
+  | dunningGivesUp => exact h.of_eq rfl rfl rfl
+  | dunningSeesPaid => exact h.of_eq rfl rfl rfl
+  | dunningSettlesPaid v stored =>
+    have hf := settle_frame s s.openCase (curPay s) v stored
+    exact h.of_eq hf.1 hf.2.2.2.1 hf.2.2.2.2.1
+
+/-- **Automatic deferrals on no invoice stay within the cap.** In every reachable state, for any
+number of months, no more automatic deferrals than the cap are on no invoice. What breaks the cap
+(`deferralCap_breaks`) is deferrals an invoice took and gave back when it failed. -/
+theorem unbilledAutoWithinCap_invariant (h : Reachable P c s) : UnbilledAutoWithinCap P s := by
+  suffices CapInv P s from this.within
+  induction h with
+  | init => exact capInv_init P c
+  | step _ hst ih => exact hst.capInv ih
+
 /-! ## Past three months, the cap breaks
 
 A deferral that an invoice took opens again when that invoice fails and nothing collects it: dunning
@@ -536,5 +699,22 @@ theorem deferralCap_breaks : ∃ s, Reachable fourMonths 0 s ∧ ¬ DeferralCap 
       (.webhook _ 1 ⟨1, .failed⟩ 1 _ false (by decide) (by decide) (by decide)))
       (.dunningGivesUp _ _ (by decide) (by decide) (by decide) (by decide))
   exact ⟨cap5, r5, by unfold DeferralCap; decide⟩
+
+/-! ## `MonthAccounted` as first worded -/
+
+/-- One large month, as the TLA+ configs scale it. -/
+def oneLargeMonth : Params := ⟨fun m => if m = 1 then 9 else 0, 8, 2, fun _ => true⟩
+
+/-- **As first worded, `MonthAccounted` breaks in one step, by design.** A bill whose payment
+Mollie refuses leaves the month on a failed invoice nothing collects: on no invoice that counts, and
+not deferred, until an admin bills it again. The rule now allows that ("waiting to be billed
+again"). -/
+theorem monthAccountedAsWorded_breaks :
+    ∃ s, Reachable oneLargeMonth 0 s ∧ ¬ MonthAccountedAsWorded oneLargeMonth s := by
+  refine ⟨invoice oneLargeMonth (init 0) 1 [] [] .refused,
+    .step .init (.billInvoices _ 1 .refused (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide)), fun h => ?_⟩
+  have := h 1 (by decide) (by decide)
+  revert this; decide
 
 end ZektorVerified.Processes.BillingDeferrals
