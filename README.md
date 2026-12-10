@@ -11,10 +11,11 @@ names the backend method each step stands for.
 
 ![What is proven in Lean, and what is open](docs/proof-map.svg)
 
-Of the processes, a billing month is proven in Lean for any number of requests, and deferred months
-and dunning for any number of months. The others are model-checked with TLA+ in the backend repo,
-for a few customers, months and requests. Capacity has concurrency tests on a real Postgres, and
-the permission matrix is tested exhaustively (5,031 combinations).
+Every process the backend model-checks with TLA+ (a billing month, deferred months and dunning,
+a database's lifecycle, free trials, the major upgrade, HA databases) is also proven in Lean, for
+any number of requests, months, restarts or databases where TLC checks a few. Capacity has
+concurrency tests on a real Postgres, and the permission matrix is tested exhaustively (5,031
+combinations).
 
 ## Results
 
@@ -22,8 +23,8 @@ Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 272 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 272) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 21 need none |
+| `lake build` (every proof) | 291 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 291) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 21 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -276,6 +277,54 @@ Left out:
 - WAL purge.
 - Extension updates.
 - Timing.
+
+`ZektorVerified/Processes/HaSwitchover.lean`: HA databases (three copies, one on each node of the
+HA cluster) beside ordinary ones, from the order to the deletion, with HA nodes failing one at a
+time, as the backend's TLA+ model `verification/ha-switchover` describes it. It keeps what Zektor
+has on record (status, `CapacityHeld`, pool, `ServerId`, what each pool can sell, the proxy route)
+apart from what runs (pods, the primary, which nodes are up). TLC checks two databases. Here there
+are any number, each HA or not, with any capacities:
+
+| Theorem | Says |
+|---|---|
+| `capacityExact_invariant` | What each pool can still sell is what it has less one share per database holding one: nothing booked twice, nothing given back twice. |
+| `separateNodes_invariant` | HA copies run only on HA nodes, ordinary databases only on the ordinary node. |
+| `routeIsCopies_invariant` | An active database's route lists every copy's node, and `ServerId` is always a copy's node, also after a switchover. |
+| `writesReachPrimary_invariant` | Writes never wait longer than CNPG takes to promote a copy (`k` ticks, assumed, as in the TLA+ model). |
+| `cleanupPending_invariant` | A deleted database that still has pods or capacity always has a job coming that removes them (a safety version of the liveness rule `DeletedEventuallyClean`). |
+| `notFreedWhileRunning_breaks` | For a while, pods run on capacity already given back: a deploy lands after the deletion job, in six steps. The provisioning then queues a teardown. |
+| `deletedStaysDeleted_breaks` | In the same run a `DELETED` database has pods, until that teardown. |
+
+The two that break do so in the TLA+ model too, with the code's settings (`status-fixed.cfg`); both
+are by design, and the queued teardown ends them. All five that hold rest on one invariant
+(`Inv`): per database (`DbOk`), its pool is the one it was ordered for, its pods and `ServerId`
+are on that pool's nodes, its primary runs on a node that is up, and an active database is routed
+to every copy; across them, the capacity count; and at most one node is down.
+
+Each step names the method it models (`InstanceService.CreateInstance`, `ProvisionInstanceAsync`,
+`PlaceAndBookAsync`, `GiveBackCapacityAsync`, `LeaveToOthersAsync`, `JobStatus`,
+`ProxyService.SetRoute`, `InstanceDeletion`, `HaMonitorService.CheckAsync`). The model follows the
+code where it has moved on from the TLA+ model:
+- Placement and booking are one save that books only while every node has room
+  (`AppDbContext.MustFit`); the TLA+ model books later from a read.
+- With no room, `ERROR` is written only over `CREATING`; a database deleted meanwhile gets a
+  teardown queued. The TLA+ model writes `ERROR` whatever the status.
+- A job that finds the database deleted when it starts does nothing.
+- The deletion job frees the capacity in its own save, only if `CapacityHeld` is still set.
+
+Left out:
+- Liveness (`DeletedEventuallyClean`); `cleanupPending_invariant` is its safety half.
+- More than one node down at once, and the ordinary node failing.
+- Placement across several clusters or servers (one HA cluster, one ordinary node here).
+- How long anything takes, beyond CNPG's promise.
+- A placement that loses a race and places again (up to five times in the code); here placement
+  and booking are one step.
+- More than one deletion job at a time: a delete is taken only while none runs, and a queued
+  teardown only after it. The code also takes a second delete of a database being deleted
+  (`DatabaseLifecycle` above), so two teardowns racing on `CapacityHeld` are not covered.
+- The window between `JobStatus.StillAsync` and `SetRoute` (a delete there leaves a route to a
+  `DELETED` database until the queued teardown clears it): `routes` is one step.
+- The gaps inside a failed start (teardown, capacity release, the `ERROR` write): one step here.
 
 ## How it reaches C#
 
