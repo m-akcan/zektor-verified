@@ -22,8 +22,8 @@ Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 209 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 209) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 18 need none |
+| `lake build` (every proof) | 210 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 210) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 18 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -148,7 +148,8 @@ any amount.
 | `noWrongRefusal_invariant` | Bill never refuses with "bill X first" for a month X that is billed. |
 | `paidNotDeleted_invariant` | Dunning never deletes the databases of a customer who paid the dunning invoice, here or at Mollie. |
 | `unbilledAutoWithinCap_invariant` | Automatic deferrals that no invoice has taken never exceed the cap. |
-| `deferralCap_breaks` | `DeferralCap` itself breaks with four months. Bill defers M1, invoices M2 with it, then defers M3 and M4, each within the cap. M2's invoice then fails and nothing collects it, so M1 opens again: three deferred months, with a cap of two. |
+| `deferralCapAtDeferral_invariant` | The cap as the code keeps it: no step defers a month automatically while two deferrals (`MaxDeferredMonths`) are open. |
+| `deferralCap_breaks` | Intended, by the owner's decision of 2026-12-10: the count of open deferrals can go one cycle over the cap. Bill defers M1, invoices M2 with it, then defers M3 and M4, each within the cap. M2's invoice then fails and nothing collects it, so M1 opens again: three open, with a cap of two, until the next bill, which defers nothing and takes them all. |
 | `monthAccountedAsWorded_breaks` | `MonthAccounted` as first worded breaks in one step, by design: a refused payment leaves the month on a failed invoice nothing collects, waiting to be billed again. |
 | `deferralAgeAsWorded_breaks` | `DeferralAgeAsWorded` breaks, by design: billing is an admin's click, so a small deferred month with no later usage stays open while months pass. |
 

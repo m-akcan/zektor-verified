@@ -390,8 +390,9 @@ def NoWrongRefusal (s : State) : Prop := s.wrongRefusal = false
 Mollie with its webhook not handled. -/
 def PaidNotDeleted (s : State) : Prop := s.paidDeleted = false
 
-/-- Automatic deferral never leaves more than the cap of months deferred and unbilled while the
-customer has a database. -/
+/-- The cap as a count: never more than the cap of automatic deferrals open while the customer has
+a database. Not the rule the code keeps (`deferralCapAtDeferral_invariant`); it is exceeded for at
+most one billing cycle, by design (`deferralCap_breaks`). -/
 def DeferralCap (P : Params) (s : State) : Prop :=
   P.hasDb s.now = true →
     ((List.range s.now).filter fun d => openDeferral s d && s.deferred d == .auto).length ≤ P.cap
@@ -665,12 +666,40 @@ theorem unbilledAutoWithinCap_invariant (h : Reachable P c s) : UnbilledAutoWith
   | init => exact capInv_init P c
   | step _ hst ih => exact hst.capInv ih
 
-/-! ## Past three months, the cap breaks
+/-! ## The cap, as the code keeps it
 
-A deferral that an invoice took opens again when that invoice fails and nothing collects it: dunning
-gives up, or the payment fails while another case is open (`StartDunning` opens none), or with no
-mandate stored. Months deferred meanwhile, each within the cap when it was deferred, then add up to
-more than the cap. TLC can't reach this with three months. -/
+The code keeps the cap when it defers: Bill defers no month while the cap's number of deferrals are
+open (`PlanChargeAsync`, counting `OpenDeferralsAsync` over every month). A deferral that an invoice
+took opens again when that invoice fails and nothing collects it: dunning gives up, or the payment
+fails while another case is open (`StartDunning` opens none), or with no mandate stored. Months
+deferred meanwhile then add up to more than the cap, for at most one billing cycle: the next run
+defers nothing and its bill takes every open deferral first. The owner decided on 2026-12-10 that
+this is intended. TLC can't reach it with three months. -/
+
+/-- **The cap holds when Bill defers.** No step defers a month automatically while the cap's number
+of deferrals (of any month, as the code counts them) are open. This holds for every step from any
+state, so in every reachable state too. -/
+theorem deferralCapAtDeferral_invariant {P : Params} {s t : State} (hst : Step P s t) {d : Nat}
+    (hd : s.deferred d ≠ .auto) (ht : t.deferred d = .auto) : (allOpenDefs s).length < P.cap := by
+  cases hst with
+  | billDefers m _ _ _ _ _ _ hdef =>
+    simp only [defers, Bool.and_eq_true, decide_eq_true_eq] at hdef
+    exact hdef.1.1.2
+  | adminDefers m =>
+    exfalso
+    simp only [deferAs] at ht
+    split at ht
+    · cases ht
+    · exact hd ht
+  | billInvoices m o =>
+    exact absurd (by rw [← (invoice_frame P s m _ _ o).2.1]; exact ht) hd
+  | webhook p q i v stored =>
+    exact absurd (by rw [← (settle_frame s i p v stored).2.2.2.1]; exact ht) hd
+  | webhookAdopts p q v stored =>
+    exact absurd (by rw [← (settle_frame s q.inv p _ stored).2.2.2.1]; exact ht) hd
+  | dunningSettlesPaid v stored =>
+    exact absurd (by rw [← (settle_frame s s.openCase (curPay s) v stored).2.2.2.1]; exact ht) hd
+  | _ => exact absurd ht hd
 
 /-- Four months: a small one, a large one, two small ones; a minimum of 8 and a cap of 2, as the TLA+
 configs scale them. -/
@@ -690,9 +719,10 @@ def cap5 : State :=
   let t := settle s 1 1 ⟨1, 2, 11, 0, .pending, 1⟩ false
   giveUp t ⟨1, 2, 11, 0, .failed, 1⟩
 
-/-- **The cap breaks past three months.** With four months, three automatic deferrals end up open
+/-- **One cycle over the cap, by design.** With four months, three automatic deferrals end up open
 while the customer has a database, though the cap is two: M1's, opened again when the invoice that
-took it failed and nothing collects it, and M3's and M4's, deferred while that invoice was pending. -/
+took it failed and nothing collects it, and M3's and M4's, each deferred within the cap while that
+invoice was pending. The next bill defers nothing and takes them all. -/
 theorem deferralCap_breaks : ∃ s, Reachable fourMonths 0 s ∧ ¬ DeferralCap fourMonths s := by
   have r1 : Reachable fourMonths 0 cap1 :=
     .step .init (.billDefers _ 1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide))
