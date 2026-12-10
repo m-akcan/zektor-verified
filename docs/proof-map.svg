@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1102" height="758" viewBox="0 0 1102 758" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
 <rect width="1102" height="758" rx="14" fill="#ffffff" stroke="#d0d7de"/>
 <text x="24" y="44" font-size="22" font-weight="700" fill="#1f2328">What is proven in Lean, and what is open</text>
-<text x="24" y="70" font-size="14" fill="#59636e">225 theorems, standard axioms only · each proven function also run against the backend on 20,000 random cases</text>
+<text x="24" y="70" font-size="14" fill="#59636e">245 theorems, standard axioms only · each proven function also run against the backend on 20,000 random cases</text>
 <text x="24" y="110" font-size="16" font-weight="700" fill="#1f2328">Billing</text>
 <text x="24" y="129" font-size="12.5" fill="#59636e">invoices, in whole cents</text>
 <rect x="24" y="142" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
@@ -69,8 +69,8 @@
 <text x="840" y="260" font-size="12.5" fill="#14532d">paid once, credit kept, every</text>
 <text x="840" y="276" font-size="12.5" fill="#14532d">month accounted, any months</text>
 <rect x="828" y="298" width="250" height="66" rx="9" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.4"/>
-<text x="840" y="328" font-size="14" font-weight="600" fill="#1e3a8a">HA switchover, major upgrade,</text>
-<text x="840" y="346" font-size="12.5" fill="#1e3a8a">free trials</text>
+<text x="840" y="328" font-size="14" font-weight="600" fill="#1e3a8a">HA switchover,</text>
+<text x="840" y="346" font-size="12.5" fill="#1e3a8a">major upgrade</text>
 <rect x="828" y="376" width="250" height="66" rx="9" fill="#fef3c7" stroke="#b45309" stroke-width="1.4"/>
 <text x="840" y="406" font-size="14" font-weight="600" fill="#78350f">Server capacity and admission</text>
 <text x="840" y="424" font-size="12.5" fill="#78350f">concurrency tests on real Postgres</text>
@@ -81,6 +81,10 @@
 <text x="840" y="554" font-size="14" font-weight="600" fill="#14532d">A billing month</text>
 <text x="840" y="572" font-size="12.5" fill="#14532d">paid once, one live invoice,</text>
 <text x="840" y="588" font-size="12.5" fill="#14532d">credit kept, for any requests</text>
+<rect x="828" y="610" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
+<text x="840" y="632" font-size="14" font-weight="600" fill="#14532d">Free trials</text>
+<text x="840" y="650" font-size="12.5" fill="#14532d">one claim, data moved once,</text>
+<text x="840" y="666" font-size="12.5" fill="#14532d">to the claimer, never lost</text>
 <rect x="24" y="711" width="18" height="18" rx="4" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
 <text x="50" y="725" font-size="13" fill="#1f2328">Proven in Lean</text>
 <rect x="180.8" y="711" width="18" height="18" rx="4" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.4"/>

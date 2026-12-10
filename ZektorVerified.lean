@@ -7,3 +7,4 @@ import ZektorVerified.Processes.BillingMonth
 import ZektorVerified.Processes.BillingDeferrals
 import ZektorVerified.Processes.BillingDeferralsMoney
 import ZektorVerified.Processes.DatabaseLifecycle
+import ZektorVerified.Processes.TrialLifecycle
