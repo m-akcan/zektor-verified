@@ -5,14 +5,16 @@ Parts of the Zektor backend, proven correct in Lean 4 and callable from C#.
 ## At a glance
 
 What is proven in Lean, what is only checked another way, and what is open, by the part of Zektor
-it covers. Every proven box is also run against the backend's own C# on random inputs (20,000
-cases per property), on every backend change.
+it covers. Every proven function is also run against the backend's own C# on random inputs (20,000
+cases per property), on every backend change. A process can't be called that way: its Lean model
+names the backend method each step stands for.
 
 ![What is proven in Lean, and what is open](docs/proof-map.svg)
 
-The processes are not in Lean yet: their state machines are model-checked with TLA+ in the backend
-repo, capacity has concurrency tests on a real Postgres, and the permission matrix is tested
-exhaustively (5,031 combinations).
+Of the processes, a billing month is proven in Lean, for any number of requests; the others are
+model-checked with TLA+ in the backend repo, for a few customers, months and requests. Capacity has
+concurrency tests on a real Postgres, and the permission matrix is tested exhaustively (5,031
+combinations).
 
 ## Results
 
@@ -20,8 +22,8 @@ Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 82 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 82) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 8 need none |
+| `lake build` (every proof) | 104 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 104) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 10 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -103,6 +105,32 @@ export computes the proven definition.
 |---|---|
 | `storage_spec` | The storage exports compute `gbOf`, `abovePlanCents`, `keptMb` and `poolGb`. |
 | `aclDocument_spec` | The IP rule export computes `publish` on the rules it is given. |
+
+## What is proven about processes
+
+`ZektorVerified/Processes/BillingMonth.lean`: one customer's month in Admin → Billing, as the
+backend's TLA+ model `verification/billing-month` describes it, for any number of requests, any
+amount, any starting credit and any number of invoices (TLC checks two requests, an amount of 2 and
+a credit of 1). Admin requests bill or defer the month; each reads first and writes later. Mollie
+answers and dunning collects or gives up in between. With the customer lock (`ICustomerLock`, a
+Postgres advisory lock that Bill and Defer hold from before they read until they have saved):
+
+| Theorem | Says |
+|---|---|
+| `oneLiveInvoice_invariant` | The month is never on two invoices that can still be charged. |
+| `chargedOnce_invariant` | The month is paid at most once. |
+| `notDeferredAndInvoiced_invariant` | A deferred month is never also invoiced. |
+| `creditKept_invariant` | Credit is never created or lost: the account's credit plus what invoices used is what the customer started with. |
+| `today_breaks_every_rule` | Without the lock, every rule breaks: two Bills that both check before either writes make two invoices, spend the credit twice and can be paid twice; a Bill and a Defer that both check first leave the month deferred and invoiced. |
+
+Each step names the method it models: Bill is `MonthlyBilling.RebillCustomer` and
+`ProcessCustomerBilling` (credit spent with `Billing.applyCredit`, as `ApplyCredit`), Defer is
+`DeferCustomer`, Mollie's answer is `PaymentWebhookHandler.HandlePaymentWebhook`, and dunning is
+`DunningService`. The model follows the code where it says more than the TLA+ model: a bill can also
+be paid by credit, fail before Mollie made a payment (nothing collects it), or defer the month
+itself; and the invoices a bill replaces are all failed ones, as `ReplacedInvoicesAsync` finds them.
+Left out: lost and adopted payments, payments made from dunning, and several months
+(`verification/billing-deferrals`); amounts other than credit; emails and PDFs.
 
 ## How it reaches C#
 
