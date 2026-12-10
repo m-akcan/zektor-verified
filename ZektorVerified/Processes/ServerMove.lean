@@ -2,7 +2,7 @@
 # Server moves
 
 One Postgres database moved by an admin from its server (the source) to another (the target)
-(`ServerMoveService`, backend 3.73.5, #446). The servers are separate k3s clusters, so
+(`ServerMoveService`, backend 3.73.5, #446, commit `6fa83a1`). The servers are separate k3s clusters, so
 the copy is recovered on the target from the database's own archive, after the original has been
 stopped, its last WAL archived and the original hibernated. It is read from the code; the
 backend's TLA+ model `verification/server-move/` takes the liveness this one leaves out.
