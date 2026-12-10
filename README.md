@@ -25,12 +25,13 @@ Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 423 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 423) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 48 need none |
-| Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
+| `lake build` (every proof) | 427 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 427) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 48 need none |
+| Differential tests against the backend's C# | 39 of 39 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
-What the proofs turned up in the backend, all fixed:
+What the proofs turned up in the backend and was fixed (open findings are listed with each
+process below):
 
 - **IP rules.** The edge proxy read an IPv4-mapped IPv6 range (`::ffff:0:0/96`) as covering every
   IPv4 client, while the backend's own range check said it covered none, so the lockout warning
@@ -75,14 +76,20 @@ where it does, and flooring where it does).
 | `vatFromGross_close`, `vatFromGross_inverts_applyVat` | The VAT taken back out of a gross is within half a cent of what it contains, and is exactly the VAT `ApplyVat` added. |
 
 `ZektorVerified/Storage.lean`: how a database's storage grows, what the part above its plan
-costs, and how large the pool on its node is made. A database has two sizes: what its cluster
-was asked for, and what was confirmed and is billed.
+costs, for a whole month or part of one (`BillingPricing.StorageLines`: €0.15 a GB a month,
+per copy, prorated by the hour and rounded as a group with the plan's arithmetic), and how
+large the pool on its node is made. A database has two sizes: what its cluster was asked for,
+and what was confirmed and is billed.
 
 | Theorem | Says |
 |---|---|
 | `abovePlan_zero_iff` | Storage at or below the plan costs nothing, and above it costs something (€0.15 a GB). |
 | `abovePlan_mono` | More storage never costs less, and a plan that includes more never charges more. |
 | `gbOf_mono` | More MB never round to fewer whole GB. |
+| `storageProration` | Storage above the plan for part of a month is prorated like a plan (`proration`): between nothing and the whole month, and more hours never cost less. |
+| `storageStretch_full` | The whole period costs the month: €0.15 a GB above the plan for each copy, before VAT. |
+| `storageStretch_mono_gb` | For the same hours, more GB, or a plan that includes fewer, never cost less. |
+| `storageStretch_atPlan` | Storage at or below the plan costs nothing, for any stretch. |
 | `planChange_keeps_grown` | A plan change asks for the larger of the storage now and the new plan's. |
 | `step_grows` | One grow, plan change or restore, whatever its outcome, shrinks neither size and keeps confirmed ≤ asked. |
 | `storage_never_shrinks` | No sequence of them shrinks either size, and confirmed ≤ asked still holds. |
@@ -482,9 +489,10 @@ Two ways, both in this repo:
    property, IPv4 and IPv6), and its `BillingArithmetic` on random prices, stretches, shares,
    credit and VAT rates (20,000 cases per function), its storage rules (`StorageGrowthService`,
    the plan change in `BuildScaledConfig`, `StoragePoolService.RequiredSizeGb`) on random sizes,
-   weighted to where rounding turns, and the IP rule document `IpRestrictionService.BuildDocument`
-   publishes on random sets of rules (20,000 cases each). Any disagreement fails the build, so the
-   backend can stay plain C#.
+   weighted to where rounding turns, the invoice lines for storage above the plan
+   (`BillingPricing.StorageLines`, rounded and split as `AppendLines` does) on random stretches,
+   and the IP rule document `IpRestrictionService.BuildDocument` publishes on random sets of
+   rules (20,000 cases each). Any disagreement fails the build, so the backend can stay plain C#.
 
    The backend's `decimal` keeps 28 or 29 significant digits, so of several lines with exactly
    equal remainders it can give the leftover cent to a different one than line order would

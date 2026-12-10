@@ -1,3 +1,5 @@
+import ZektorVerified.Billing
+
 /-!
 # Storage growth
 
@@ -37,7 +39,55 @@ theorem abovePlan_mono (hs : sizeGb ≤ sizeGb') (hp : planGb' ≤ planGb) :
     abovePlanCents sizeGb planGb ≤ abovePlanCents sizeGb' planGb' := by
   unfold abovePlanCents abovePlanGb; omega
 
+/-- More MB never round to fewer whole GB. -/
 theorem gbOf_mono (h : a ≤ b) : gbOf a ≤ gbOf b := Nat.div_le_div_right (by omega)
+
+/-! ## Storage above the plan, prorated
+
+`BillingPricing.StorageLines` bills a stretch of `h` of the period's `H` hours with GB above the
+plan on `c` copies at `aboveGb * 0.15 * (h / H) * c` (`StorageCostExact`): the plan's proration
+with `abovePlanCents` as the monthly price. A line is one stretch, or a run of written-data
+stretches summed; a database's storage lines are rounded once as a group and split across them
+(`InvoicePlanner.AppendLines`, the group arithmetic of `Billing`), so a group of one stretch is
+`ApplyVat(net, rate).Gross`. -/
+
+/-- What a stretch of storage above the plan costs, gross, in cents: `sizeGb` against a plan of
+`planGb`, on `c` copies, for `h` of the period's `H` hours, at VAT `r`. -/
+def storageStretchGross (sizeGb planGb c h H r : Nat) : Nat :=
+  Billing.stretchGross (abovePlanCents sizeGb planGb) c h H r
+
+/-- What a whole month of storage above the plan costs, gross, in cents. -/
+def storageMonthGross (sizeGb planGb c r : Nat) : Nat :=
+  Billing.monthGross (abovePlanCents sizeGb planGb) c r
+
+/-- **Storage above the plan is prorated like a plan.** A stretch of `h ≤ H` hours costs between
+nothing and the whole month, no time costs nothing, and more hours never cost less. -/
+theorem storageProration (hH : 0 < H) (hh : h ≤ H) :
+    storageStretchGross sizeGb planGb c h H r ≤ storageMonthGross sizeGb planGb c r ∧
+    (∀ h', h ≤ h' → storageStretchGross sizeGb planGb c h H r ≤ storageStretchGross sizeGb planGb c h' H r) ∧
+    storageStretchGross sizeGb planGb c 0 H r = 0 :=
+  Billing.proration hH hh
+
+/-- The whole period costs the month: €0.15 a GB above the plan for each copy, before VAT. -/
+theorem storageStretch_full (hH : 0 < H) :
+    storageStretchGross sizeGb planGb c H H r = storageMonthGross sizeGb planGb c r ∧
+    storageMonthGross sizeGb planGb c 0 = 15 * (sizeGb - planGb) * c :=
+  ⟨Billing.stretchGross_full hH, Billing.monthGross_no_vat⟩
+
+/-- **More GB never cost less.** For the same hours, more storage, or a plan that includes
+less, never makes a stretch cheaper. -/
+theorem storageStretch_mono_gb (hH : 0 < H) (hs : sizeGb ≤ sizeGb') (hp : planGb' ≤ planGb) :
+    storageStretchGross sizeGb planGb c h H r ≤ storageStretchGross sizeGb' planGb' c h H r := by
+  unfold storageStretchGross Billing.stretchGross
+  apply Billing.roundHalfEven_mono (Nat.mul_pos hH (by decide))
+  exact Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (abovePlan_mono hs hp)))
+
+/-- Storage at or below the plan costs nothing, for any stretch. -/
+theorem storageStretch_atPlan (hs : sizeGb ≤ planGb) :
+    storageStretchGross sizeGb planGb c h H r = 0 := by
+  unfold storageStretchGross Billing.stretchGross
+  rw [abovePlan_zero_iff.mpr hs, Nat.zero_mul, Nat.zero_mul, Nat.zero_mul]
+  exact Billing.roundHalfEven_zero
 
 /-! ## A database's storage -/
 
@@ -105,6 +155,8 @@ theorem planChange_keeps_grown (d : Disk) (planMb : Nat) (o : Outcome) (h : o �
   · by_cases hc : max d.asked planMb ≤ d.confirmed <;> simp only [hc, ite_true, ite_false]
   · exact absurd rfl h
 
+/-- One grow, plan change or restore, whatever its outcome, shrinks neither size and keeps
+confirmed ≤ asked. -/
 theorem step_grows (op : Op) (h : d.ok) :
     (step d op).ok ∧ d.asked ≤ (step d op).asked ∧ d.confirmed ≤ (step d op).confirmed := by
   unfold Disk.ok at *
@@ -229,6 +281,8 @@ def nodeStep (n : Node) : NodeOp → Node
 
 def runNode (n : Node) (ops : List NodeOp) : Node := ops.foldl nodeStep n
 
+/-- One sale (room made first) or release keeps the pool backing what is sold, and never shrinks
+it. -/
 theorem nodeStep_backs (op : NodeOp) (h : n.backs) :
     (nodeStep n op).backs ∧ n.volumeGb ≤ (nodeStep n op).volumeGb := by
   unfold Node.backs at *
