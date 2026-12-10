@@ -27,10 +27,11 @@ Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 |---|---|
 | `lake build` (every proof) | 427 theorems, all closed; no `sorry`, no `native_decide` |
 | Axioms (`#print axioms` on all 427) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 48 need none |
-| Differential tests against the backend's C# | 38 of 38 pass; random inputs, 20,000 cases per property |
+| Differential tests against the backend's C# | 39 of 39 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
-What the proofs turned up in the backend, all fixed:
+What the proofs turned up in the backend and was fixed (open findings are listed with each
+process below):
 
 - **IP rules.** The edge proxy read an IPv4-mapped IPv6 range (`::ffff:0:0/96`) as covering every
   IPv4 client, while the backend's own range check said it covered none, so the lockout warning

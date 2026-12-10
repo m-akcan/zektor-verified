@@ -248,6 +248,21 @@ public class BillingDifferentialTests
                SameUpToTies(lines, lean.Lines, VerifiedBilling.GroupTies(m.Rate, Units(m.Period), (ulong)m.Copies, stretches));
     });
 
+    /// <summary>
+    /// A branch's written data: a run of stretches billed on what it wrote, sizes from none up, made
+    /// one line by StorageLines; the group's gross against Lean's, the stretches summed.
+    /// </summary>
+    [Property(MaxTest = Runs)]
+    public Property WrittenDataRun_AgreesWithBackend() => Prop.ForAll(Arb.From(StorageMonths), m =>
+    {
+        var run = m.Stretches.Select((s, i) => s with { AboveGb = s.AboveGb % 3 == 0 ? 0 : s.AboveGb, OnWrittenData = true }).ToArray();
+        var nets = BillingPricing.StorageLines(Database(m.Copies), run, m.Period).Select(l => l.ExactNet).ToList();
+        var gross = nets.Count == 0 ? 0m : BillingArithmetic.ApplyVat(nets.Sum(), RateString(m.Rate)).Gross;
+
+        var stretches = run.Select(s => (15 * (ulong)s.AboveGb, Units(s.Hours))).ToList();
+        return nets.Count <= 1 && Cents(gross) == VerifiedBilling.Group(m.Rate, Units(m.Period), (ulong)m.Copies, stretches).Gross;
+    });
+
     // ---- examples ----
 
     [Theory]
