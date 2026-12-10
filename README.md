@@ -317,6 +317,12 @@ Left out:
 - Placement across several clusters or servers (one HA cluster, one ordinary node here).
 - How long anything takes, beyond CNPG's promise.
 - A placement that loses a race and places again (up to five times in the code); here placement and booking are one step.
+- More than one deletion job at a time: a delete is taken only while none runs, and a queued
+  teardown only after it. The code also takes a second delete of a database being deleted
+  (`DatabaseLifecycle` above), so two teardowns racing on `CapacityHeld` are not covered.
+- The window between `JobStatus.StillAsync` and `SetRoute` (a delete there leaves a route to a
+  `DELETED` database until the queued teardown clears it): `routes` is one step.
+- The gaps inside a failed start (teardown, capacity release, the `ERROR` write): one step here.
 
 ## How it reaches C#
 

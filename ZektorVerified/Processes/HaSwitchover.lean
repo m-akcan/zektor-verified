@@ -906,7 +906,8 @@ theorem inv_reachable {P : Params} {s : State} (hr : Reachable P s) : Inv P s :=
 
 /-- Capacity is exact: each pool can still sell what it has, less one share for every database
 holding one there. No booking is made twice, and no share is given back twice. This holds
-however the provisioning job, the deletion job and the queued teardowns interleave. -/
+however the provisioning job interleaves with the deletion job and the teardowns it queues, with
+one deletion job at a time. -/
 theorem capacityExact_invariant {P : Params} {s : State} (hr : Reachable P s) :
     CapacityExact P s := fun p hp => by
   have := (inv_reachable hr).cap p hp
