@@ -21,7 +21,7 @@ combinations).
 
 ## Results
 
-Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
+Run on 2026-12-10 against backend #446 at its head `14c6bcb` (3.73.5, not merged yet):
 
 | Check | Result |
 |---|---|
