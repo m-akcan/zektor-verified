@@ -14,8 +14,8 @@ names the backend method each step stands for.
 Every process the backend model-checks with TLA+ (a billing month, deferred months and dunning,
 a database's lifecycle, free trials, the major upgrade, HA databases) is also proven in Lean, for
 any number of requests, months, restarts or databases where TLC checks a few. Capacity has
-concurrency tests on a real Postgres, and
-the permission matrix is tested exhaustively (5,031 combinations).
+concurrency tests on a real Postgres, and the permission matrix is tested exhaustively (5,031
+combinations).
 
 ## Results
 
