@@ -22,8 +22,8 @@ Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 225 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 225) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 20 need none |
+| `lake build` (every proof) | 245 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 245) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 21 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -196,6 +196,42 @@ in the TLA+ model: branches and high availability, storage growth, Valkey's stat
 call what. Each kind of job runs once at a time, one deletion request is between its read and
 its write at a time, and a teardown is one step (in the code it works for minutes between its
 read and its write).
+
+`ZektorVerified/Processes/TrialLifecycle.lean`: a free trial, as the backend's TLA+ model
+`verification/trial-lifecycle` describes it: start, keep free, claim, the copy job, admin retries
+and the reaper. TLC checks at most two claims, two copy jobs and two customers. Here the trial
+claimed has any number of claim requests, customers, copy jobs, retries and reaper runs; other
+trials appear only through keep-free. With the claim's save conditional on "claimed by" and
+`ClaimUntil` (the fix of #323):
+
+| Theorem | Says |
+|---|---|
+| `billedOnlyWithCard_invariant` | Billing starts only at a claim, for a customer with a card or credit. |
+| `oneClaimInstance_invariant` | However many requests claim at once, the trial is claimed into one instance (a failed one aside). |
+| `dataMovedOnce_invariant` | The trial's data is restored at most once, into one instance. |
+| `dataToClaimer_invariant` | Every restore is into the instance of whoever the trial is claimed by. |
+| `noRestoreOverData_invariant` | A copy job never restores into an instance the data already reached. |
+| `claimedNotLost_invariant` | A customer billed for a claim whose trial was dropped got the data, or was told it was deleted. |
+| `oneFreeTrial_invariant` | No customer keeps two trials free. |
+| `billedOnlyAfterFreeEndsAsWorded_breaks` | By design: a customer who keeps a trial free, adds a card and claims it in the free week is billed from the claim. |
+| `oneClaimInstance_breaks_withoutClaimCheck` | Without the conditional save (bug 1), two requests of one customer both create an instance, in seven steps. |
+
+All seven rest on one invariant (`Inv`). Its core:
+- A request with no token changed since it read the trial saw it unclaimed.
+- An instance that didn't fail is the one the claim records.
+- A copy job holding the trial's gate copies for the claim as it stands.
+- A dropped trial's claimer was told, or the data arrived, or nobody can claim it any more.
+
+Each step names the method it models (`TrialClaims`, `TrialCopy`, `TrialReaper`, `KeptTrials`,
+`InstanceService.CreateInstance`). The model follows the code where it says more than the TLA+
+model: `CreateInstance` can throw for any reason, not only for want of a card, and the claim is
+then undone. Left out:
+- `CleanedUp`, which is a liveness property.
+- The 30-minute wait at a trial's gate.
+- The caps on live and kept-free trials.
+- Reminders.
+- The save of the instance id after `CreateInstance` (one step here).
+- A process that dies mid-claim.
 
 ## How it reaches C#
 
