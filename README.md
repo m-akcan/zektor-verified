@@ -13,7 +13,8 @@ names the backend method each step stands for.
 
 Every process the backend model-checks with TLA+ (a billing month, deferred months and dunning,
 a database's lifecycle, free trials, the major upgrade, HA databases) is also proven in Lean, for
-any number of requests, months, restarts or databases where TLC checks a few. Capacity has
+any number of requests, months, restarts or databases where TLC checks a few. Storage moves,
+which the backend doesn't model-check yet, are modelled here from the code. Capacity has
 concurrency tests on a real Postgres, and the permission matrix is tested exhaustively (5,031
 combinations).
 
@@ -23,8 +24,8 @@ Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 295 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 295) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 22 need none |
+| `lake build` (every proof) | 394 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 394) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 47 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -338,6 +339,76 @@ Left out:
 - The window between `JobStatus.StillAsync` and `SetRoute` (a delete there leaves a route to a
   `DELETED` database until the queued teardown clears it): `routes` is one step.
 - The gaps inside a failed start (teardown, capacity release, the `ERROR` write): one step here.
+
+`ZektorVerified/Processes/StorageMove.lean`: an admin's storage move (`StorageMoveService`,
+`Services/StorageMove/*`): a database moved inside its own CNPG cluster onto the class its node
+gives new volumes, from the node's disk onto its ZFS pool or from the pool's plain dataset into its
+encrypted one. The backend has no TLA+ model of it; this one is read from the code and
+`docs/ops/storage-pool-move.md`. It keeps the record (status, the class `PoolClasses.Recorded`
+reads, the plan row, the actions) apart from the cluster (its storage class, the old and the new
+instance with their classes, the old volume and its reclaim policy, the primary, whether a
+switchover settled, the node's encryption). Steps S1–S13, the reconcile, the rollback and the
+recovery are one step each per method; every step that can fail can fail with or without its
+effect, a restart can cut any run off, and CNPG can fail over while both instances run. For any
+number of moves, recoveries, failures and restarts:
+
+| Theorem | Says |
+|---|---|
+| `oneMove_invariant` | A move's run and a recovery's never act on the database at once. |
+| `oneHot_invariant` | Two racing requests can both leave a Running move action, but at most one Running action has progress, is a recovery's or is being carried out: the plan refuses while another move action runs. |
+| `primaryAlive_invariant` | The primary always has its data: the new instance, ready, or the old one on its bound volume. |
+| `oldKeptUntilVerified_invariant` | The old volume is released only while the new instance is the primary, and deleted only after S11's checks passed with it as the settled, single primary. |
+| `encKept_invariant` | Once on record as encrypted, the record, the cluster's class and any new instance stay on the encrypted dataset (the plan refuses a move off it; S8 writes the plan row's class; a rollback goes only back to where it came from). |
+| `encData_invariant` | While the standing instance (the only one, or the one a finished move leaves) is on the encrypted dataset, the primary and the record are there too. |
+| `encData_step` | Every step keeps the standing instance on the encrypted dataset once it is there: only a finished move replaces it, with the instance S11 checked is on the class on record. |
+| `encStart_staysEnc` | A database that starts on the encrypted dataset has its primary and its record there in every reachable state. |
+| `failedLeavesOld_invariant` | A rollback past its scale-down has one instance, the old one, the primary, on its bound volume, on the class on record, which is the class the move came from. |
+| `recordMatches_invariant` | A finishing move has passed S11's checks and the class on record is the class moved to. |
+| `done_leavesOneInstance` | A finished move leaves one settled instance, the primary, on its bound volume, on the class on record. |
+| `rollback_endsServing_fixed` | With the fix below, a rollback ends on the old storage and writes Active, unless another change holds maintenance. |
+| `maintenanceHeld_fixed` | With the fix, a move never ends maintenance another change holds. |
+| `rollback_endsActive_code` | The code's finish and rollback write Active over any maintenance. |
+| `maintenanceHeld_breaks_byRecovery` | A move refused at its plan, then a minor upgrade's maintenance: the admin page offers Recover, the recovery rolls back (one instance, the class written) under the upgrade and writes Active over its maintenance. Twelve steps; needs an admin to press Recover. |
+| `maintenanceHeld_breaks_atStart` | The same from a move that starts between an upgrade's checks and its hold. Eleven steps; in the code those are a few database reads apart. |
+| `stuckOnPlain_recordedEnc` | Plain into encrypted: after S8 records encrypted, CNPG fails back to the old instance; S9's "one instance" lets the operator remove the new one, S9 throws, and the reconcile can go neither way. The only copy is plaintext, on record as encrypted, stuck. Thirteen steps; timing only. |
+| `failedAfterSwitchover_staysOnNew` | A failure after the switchover is not rolled back: the database stays on the new storage under maintenance, with the old class on record, until an admin recovers (rolls forward). By design. |
+
+So the rules hold as far as the code supports them:
+- at most one move at a time: holds;
+- some copy always holds the data, and nothing is deleted before the new copy is the verified
+  primary: holds;
+- encrypted stays encrypted: holds, for the data (`encData_*`, `encStart_staysEnc`) and for the
+  record and the cluster's class (`encKept_invariant`). A move into the encrypted dataset can
+  still get stuck with its only copy on the plain dataset while the record says encrypted
+  (`stuckOnPlain_recordedEnc`): a record that is wrong, not data that left the encrypted dataset;
+- a failed move leaves the database on its old storage, serving, on record as such: holds for a
+  rollback that gets past its scale-down (`failedLeavesOld_invariant`), except that the code's
+  Active can be another change's maintenance ended (`maintenanceHeld_breaks_*`). The other failed
+  ends are not serving: a rollback whose scale-down fails, a reconcile that finds neither way, and
+  a failure after the switchover (by design, `failedAfterSwitchover_staysOnNew`) all end failed,
+  under maintenance, for an admin to recover;
+- the record matches the cluster once the move ends: holds for a finished move and a rollback
+  (class and status). At the stuck ends it does not: after the switchover the record keeps the
+  old class (`failedAfterSwitchover_staysOnNew`), and after a failback it says encrypted over a
+  plain copy (`stuckOnPlain_recordedEnc`). The cluster's own storage class a failed rollback step
+  leaves behind is best effort and left out (the next plan's check 5 refuses it).
+
+The fix the model proves (`Guards.fixed`): the finish and the rollback write Active only over the
+maintenance the move itself started, so neither a race at the start nor a recovery ends another
+change's.
+
+Left out:
+- Liveness: that a move ends and a removed copy is gone (the backend's TLA+ model).
+- The Hangfire locks are taken as given: one move run and one recovery run at a time
+  (`DisableConcurrentExecution` per method, for every database; a job that waits over two hours
+  for it fails and is retried).
+- A copy lost outright (a pod or volume that never comes back): only a failover while both run.
+- The plan's checks other than 1, 2, 5 and 6: here any plan may be refused.
+- Server rescales and server moves: the plan and they refuse each other through Running actions.
+- A deletion during a move, and more than one database.
+- What the manual removal of a released volume does beyond clearing it.
+- The rollback's best-effort steps leaving the cluster's class or the volume's policy behind.
+- How long anything takes (S9's 600 s wait for the rejoin, the stale-action cut-off).
 
 ## How it reaches C#
 
