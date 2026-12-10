@@ -1129,6 +1129,14 @@ theorem oneMove_invariant {G : Guards} {c : Cls} {e : Bool} {s : State} (h : Rea
     OneMove s :=
   (actInv_reachable h).one
 
+/-- **At most one move action counts.** Two requests that race can both leave a Running move
+action (the request's check and its insert are apart), but in every reachable state at most one
+Running action is a recovery's, has progress, or is the one a move's run carries out: the plan
+refuses while any other move action is Running, so the other is refused. -/
+theorem oneHot_invariant {G : Guards} {c : Cls} {e : Bool} {s : State} (h : Reachable G c e s)
+    {j k : Nat} (hj : Hot s j) (hk : Hot s k) : j = k :=
+  (actInv_reachable h).hot j k hj hk
+
 
 /-! ## The cluster and the record -/
 
@@ -1812,5 +1820,81 @@ whenever the status is maintenance: Active even over another change's maintenanc
 theorem rollback_endsActive_code (s : State) : endStatus code s = .active := by
   unfold endStatus code
   cases s.status <;> simp
+
+
+/-! ## The data stays encrypted -/
+
+/-- No plan row moves off the encrypted dataset. -/
+def RowFrom (v : View) : Prop := ∀ a b, v.row = some (a, b) → a ≠ .enc
+
+/-- Each step keeps plan rows off the encrypted dataset: only the plan writes one, and it refuses
+a database on record there. -/
+theorem RowFrom.step {G : Guards} {s t : State} (h : RowFrom s.v) (hst : Step G s t) :
+    RowFrom t.v := by
+  cases hst with
+  | mvPlan j _ _ _ _ _ _ hplan =>
+    obtain ⟨_, _, _, _, hneq, henc⟩ := hplan
+    intro a b hr
+    simp only [State.dequeue, Option.some.injEq, Prod.mk.injEq] at hr
+    rw [← hr.1]
+    exact fun e => henc ⟨e, fun e2 => hneq (by rw [e, e2])⟩
+  | _ =>
+    intro a b hr; apply h a b; revert hr
+    sm_simp <;> (try unfold View.removeOther) <;> (try unfold View.settle) <;> (try split) <;>
+      (try split) <;> simp_all
+
+/-- Plan rows are off the encrypted dataset in every reachable state. -/
+theorem rowFrom_reachable {G : Guards} {c : Cls} {e : Bool} {s : State} (h : Reachable G c e s) :
+    RowFrom s.v := by
+  induction h with
+  | init => intro a b hr; simp [init] at hr
+  | step _ hst ih => exact ih.step hst
+
+/-- **A database whose standing copy is encrypted has its data and its record there.** In every
+reachable state where the old instance (the one a finished move leaves, or the only one) is on
+the encrypted dataset, the primary is on the encrypted dataset and so is the record. -/
+theorem encData_invariant {G : Guards} {c : Cls} {e : Bool} {s : State} (h : Reachable G c e s)
+    (ho : s.v.oldCls = .enc) : s.v.primCls = .enc ∧ s.v.recCls = .enc := by
+  have hcl := (inv_reachable h).1
+  have hrec : s.v.recCls = .enc := by
+    cases hc : decide (s.v.oldCls = s.v.recCls)
+    · have hne : s.v.oldCls ≠ s.v.recCls := by simpa using hc
+      exact absurd ho (rowFrom_reachable h _ _ (hcl.oldRec hne))
+    · have := of_decide_eq_true hc; rw [← this, ho]
+  have hee := hcl.encIff.2 hrec
+  refine ⟨?_, hrec⟩
+  unfold View.primCls
+  cases hp : s.v.primNew
+  · exact ho
+  · have hn := hcl.alive.1 hp
+    exact (hcl.enc hee).2.2 (by rw [hn]; decide)
+
+/-- **The standing copy, once encrypted, stays encrypted.** From any reachable state with the old
+instance on the encrypted dataset, every step keeps it there: only a finished move replaces it,
+with the new instance, which S11 checked is on the class moved to, which is the class on record. -/
+theorem encData_step {G : Guards} {c : Cls} {e : Bool} {s t : State} (h : Reachable G c e s)
+    (hst : Step G s t) (ho : s.v.oldCls = .enc) : t.v.oldCls = .enc := by
+  cases hst with
+  | done b x hb hpc =>
+    have hs := ((inv_reachable h).2 b x hb).1
+    unfold Sit at hs; rw [hpc] at hs
+    obtain ⟨⟨_, _, v3, _⟩, hr, _⟩ := hs
+    have hrec := (encData_invariant h ho).2
+    sm_simp; unfold View.settle
+    cases hk : x.keepNew
+    · simpa using ho
+    · simp only [↓reduceIte]; rw [(v3 hk).2.2.2, ← hr, hrec]
+  | _ =>
+    sm_simp <;> (try unfold View.removeOther) <;> (try split) <;> (try split) <;> simp_all
+
+/-- **A database that starts encrypted stays encrypted.** In every state reachable from a
+database on the encrypted dataset, its primary and its record are on the encrypted dataset. -/
+theorem encStart_staysEnc {G : Guards} {e : Bool} {s : State} (h : Reachable G .enc e s) :
+    s.v.primCls = .enc ∧ s.v.recCls = .enc := by
+  have ho : s.v.oldCls = .enc := by
+    induction h with
+    | init => rfl
+    | step hr hst ih => exact encData_step hr hst ih
+  exact encData_invariant h ho
 
 end ZektorVerified.Processes.StorageMove

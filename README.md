@@ -24,8 +24,8 @@ Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 388 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 388) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 47 need none |
+| `lake build` (every proof) | 394 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 394) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 47 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -355,9 +355,13 @@ number of moves, recoveries, failures and restarts:
 | Theorem | Says |
 |---|---|
 | `oneMove_invariant` | A move's run and a recovery's never act on the database at once. |
+| `oneHot_invariant` | Two racing requests can both leave a Running move action, but at most one Running action has progress, is a recovery's or is being carried out: the plan refuses while another move action runs. |
 | `primaryAlive_invariant` | The primary always has its data: the new instance, ready, or the old one on its bound volume. |
 | `oldKeptUntilVerified_invariant` | The old volume is released only while the new instance is the primary, and deleted only after S11's checks passed with it as the settled, single primary. |
 | `encKept_invariant` | Once on record as encrypted, the record, the cluster's class and any new instance stay on the encrypted dataset (the plan refuses a move off it; S8 writes the plan row's class; a rollback goes only back to where it came from). |
+| `encData_invariant` | While the standing instance (the only one, or the one a finished move leaves) is on the encrypted dataset, the primary and the record are there too. |
+| `encData_step` | Every step keeps the standing instance on the encrypted dataset once it is there: only a finished move replaces it, with the instance S11 checked is on the class on record. |
+| `encStart_staysEnc` | A database that starts on the encrypted dataset has its primary and its record there in every reachable state. |
 | `failedLeavesOld_invariant` | A rollback past its scale-down has one instance, the old one, the primary, on its bound volume, on the class on record, which is the class the move came from. |
 | `recordMatches_invariant` | A finishing move has passed S11's checks and the class on record is the class moved to. |
 | `done_leavesOneInstance` | A finished move leaves one settled instance, the primary, on its bound volume, on the class on record. |
@@ -373,16 +377,21 @@ So the rules hold as far as the code supports them:
 - at most one move at a time: holds;
 - some copy always holds the data, and nothing is deleted before the new copy is the verified
   primary: holds;
-- encrypted stays encrypted: holds for the record and the cluster's class; the data itself can
-  end on plaintext while on record as encrypted (`stuckOnPlain_recordedEnc`), stuck under
-  maintenance;
+- encrypted stays encrypted: holds, for the data (`encData_*`, `encStart_staysEnc`) and for the
+  record and the cluster's class (`encKept_invariant`). A move into the encrypted dataset can
+  still get stuck with its only copy on the plain dataset while the record says encrypted
+  (`stuckOnPlain_recordedEnc`): a record that is wrong, not data that left the encrypted dataset;
 - a failed move leaves the database on its old storage, serving, on record as such: holds for a
-  rollback (`failedLeavesOld_invariant`), except that the code's Active can be another change's
-  maintenance ended (`maintenanceHeld_breaks_*`); a failure after the switchover stays on the new
-  storage by design;
+  rollback that gets past its scale-down (`failedLeavesOld_invariant`), except that the code's
+  Active can be another change's maintenance ended (`maintenanceHeld_breaks_*`). The other failed
+  ends are not serving: a rollback whose scale-down fails, a reconcile that finds neither way, and
+  a failure after the switchover (by design, `failedAfterSwitchover_staysOnNew`) all end failed,
+  under maintenance, for an admin to recover;
 - the record matches the cluster once the move ends: holds for a finished move and a rollback
-  (class and status); the cluster's own storage class a failed rollback step leaves behind is
-  best effort and left out (the next plan's check 5 refuses it).
+  (class and status). At the stuck ends it does not: after the switchover the record keeps the
+  old class (`failedAfterSwitchover_staysOnNew`), and after a failback it says encrypted over a
+  plain copy (`stuckOnPlain_recordedEnc`). The cluster's own storage class a failed rollback step
+  leaves behind is best effort and left out (the next plan's check 5 refuses it).
 
 The fix the model proves (`Guards.fixed`): the finish and the rollback write Active only over the
 maintenance the move itself started, so neither a race at the start nor a recovery ends another
@@ -390,6 +399,10 @@ change's.
 
 Left out:
 - Liveness: that a move ends and a removed copy is gone (the backend's TLA+ model).
+- The Hangfire locks are taken as given: one move run and one recovery run at a time
+  (`DisableConcurrentExecution` per method, for every database; a job that waits over two hours
+  for it fails and is retried).
+- A copy lost outright (a pod or volume that never comes back): only a failover while both run.
 - The plan's checks other than 1, 2, 5 and 6: here any plan may be refused.
 - Server rescales and server moves: the plan and they refuse each other through Running actions.
 - A deletion during a move, and more than one database.
