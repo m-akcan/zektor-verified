@@ -19,12 +19,12 @@ combinations).
 
 ## Results
 
-Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
+Run on 2026-12-10 against backend 3.73.4 (commit `b8bbc2b`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 291 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 291) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 21 need none |
+| `lake build` (every proof) | 295 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 295) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 22 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -35,6 +35,11 @@ What the proofs turned up in the backend, all fixed:
   and the edge disagreed. The backend refuses such ranges since 3.47.0.
 - **Billing.** A code comment said a database used for under about 43 minutes is free; with VAT
   the bound is about 36 minutes. Corrected.
+- **Deletes.** A second delete of a database being deleted could write Deleting over a finished
+  teardown, leaving the database Deleting for good (`deletedIsFinal_breaks_before444`). Since
+  3.73.4 the delete's `UPDATE` refuses a deleted row.
+- **Restores.** A restore over a database stopped for an unpaid invoice started it again without a
+  payment (`stoppedRestoredWithoutPaying_before444`). Since 3.73.4 the request refuses it.
 - **Rounding.** With exactly equal remainders the backend's `decimal` may give the leftover cent to
   a different line than line order would. `apportioning` holds for every order, so both are right;
   the tests allow either there and nowhere else.
@@ -175,28 +180,36 @@ provisioning, plan changes, restores over it, upgrades, platform moves, dunning'
 deletion, the customer's deletion and the teardown jobs. TLC checks its 35 states; here any number
 of queued teardowns. Where the TLA+ model and the code differ, the code wins: a deletion reads the
 row and then writes Deleting (the TLA+ model makes it one step), and the customer may delete a
-database that is already being deleted. A restore starts from any status but Maintenance, and the
-teardown refuses a database not being deleted.
+database that is already being deleted. A restore is a request and then a job: the request
+refuses Maintenance and, since backend #444, a Stopped database; the job refuses only a database
+being deleted, and writes Restoring over the status it loaded. The teardown refuses a database not
+being deleted.
 
 | Theorem | Says |
 |---|---|
 | `deletedNeverLive_invariant` | In the code as it is, a deleted database is never live again: once `DeletedAt` is set it shows Deleted, or at worst Deleting. |
-| `deletedIsFinal_invariant` | A deleted database stays Deleted (the TLA+ rule `DeletedIsFinal`), once a deletion writes Deleting only over the status it read. The code lacks that check. |
-| `deletingHasATeardown_invariant` | With that check, a database being deleted always has a teardown on its way. |
-| `maintenanceHasAJob_invariant` | With or without it, a database in Maintenance has the upgrade or the move running that put it there and ends it. |
-| `deletedIsFinal_breaks` | The code breaks `DeletedIsFinal` in seven steps: a second delete of a database being deleted reads Deleting, the first teardown writes Deleted, and the second request writes Deleting over it. |
-| `deletingHasATeardown_breaks` | The database is then left Deleting for good: the second request's teardown sees `DeletedAt` set and writes nothing. |
+| `deletedIsFinal_invariant` | A deleted database stays Deleted (the TLA+ rule `DeletedIsFinal`) once no deletion writes over a finished teardown: the customer's since #444, and dunning's too (`fixed`). |
+| `deletingHasATeardown_invariant` | With both writes checked, a database being deleted always has a teardown on its way. |
+| `code_eq` | The code differs from `fixed` only in dunning's save, so the two rules above hold in the code for every run in which dunning deletes nothing. |
+| `maintenanceHasAJob_invariant` | Whatever the guards, a database in Maintenance has the upgrade or the move running that put it there and ends it. |
+| `restoreRequest_refusesStopped` | In the code, no restore is requested over a Stopped database. |
+| `deletedIsFinal_breaks_byDunning` | The code still breaks `DeletedIsFinal` in seven steps: dunning loads the database, the customer deletes it and the teardown writes Deleted, and dunning's save writes Deleting over it. |
+| `deletingHasATeardown_breaks_byDunning` | The database is then left Deleting for good: dunning's teardown sees `DeletedAt` set and writes nothing. |
+| `stoppedRestoredWithoutPaying_queued` | A restore requested while Active, whose job runs after dunning stopped the database, makes it Active without a payment. |
+| `deletedIsFinal_breaks_before444` | Before #444: a second delete of a database being deleted reads Deleting, the first teardown writes Deleted, and the second request writes Deleting over it. Seven steps. |
+| `deletingHasATeardown_breaks_before444` | Before #444, the database was then left Deleting for good. |
+| `stoppedRestoredWithoutPaying_before444` | Before #444, a restore requested over a Stopped database made it Active without a payment. |
 | `deletedIsFinal_breaks_withoutProvisionCheck` | Without provisioning's check (bug 10), provisioning writes Active over Deleted. |
 | `deletedIsFinal_breaks_withoutTeardownGuard` | Without the teardown's guard, a second teardown that fails writes Error over Deleted. |
-| `stoppedRestoredWithoutPaying` | A database stopped by dunning becomes Active through a restore over it, without a payment: no request refuses a restore of a stopped database. |
 
 Each step names the method it models (`InstanceProvisioner`, `JobStatus.TrySetAsync` and
-`TryMarkDeletedAsync`, `CnpgRestore.PerformCnpgRestoreAsync`, `MajorUpgradeService`,
-`MinorUpgradeService`, the four move services, `DunningService`, `InstanceDeletion`). Left out, as
-in the TLA+ model: branches and high availability, storage growth, Valkey's statuses, and who may
-call what. Each kind of job runs once at a time, one deletion request is between its read and
-its write at a time, and a teardown is one step (in the code it works for minutes between its
-read and its write).
+`TryMarkDeletedAsync`, `RestoreRequests`, `CnpgRestore.PerformCnpgRestoreAsync`,
+`MajorUpgradeService`, `MinorUpgradeService`, the four move services, `DunningService`,
+`InstanceDeletion`). Left out, as in the TLA+ model: branches and high availability, storage
+growth, Valkey's statuses, and who may call what. Each kind of job runs once at a time, at most one
+customer's deletion and one dunning's are between their read and their write at a time, and a
+teardown is one step (in the code it works for minutes between its read and its write). Dunning
+queues its teardowns before it saves; here the save and the queueing are one step.
 
 `ZektorVerified/Processes/TrialLifecycle.lean`: a free trial, as the backend's TLA+ model
 `verification/trial-lifecycle` describes it: start, keep free, claim, the copy job, admin retries
