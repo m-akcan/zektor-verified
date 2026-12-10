@@ -22,8 +22,8 @@ Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 210 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 210) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 18 need none |
+| `lake build` (every proof) | 225 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 225) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 20 need none |
 | Differential tests against the backend's C# | 36 of 36 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -157,7 +157,8 @@ Each step names the method it models (`MonthlyBilling.ProcessCustomerBilling` an
 `PaymentWebhookHandler.HandlePaymentWebhook`, `BillingPayments.CreateOutstandingPayment`,
 `DunningService`). Where the TLA+ model and the code differ, the code wins. "Bill X first"
 (`PlanChargeAsync`) refuses for any month with usage, not deferred, between the first deferral the
-bill takes and the month billed. The TLA+ model only checks the months after the last one.
+bill takes and the month billed. The TLA+ model checked only the months after the last one until
+m-akcan/HetznerPaaS#443.
 Left out, as in the TLA+ model: a payment Mollie is still collecting when a case is due, refunds
 and chargebacks, card checks, and when money was received.
 
@@ -166,6 +167,35 @@ invoices that hold a common month, the older one is failed, collected by no case
 and every payment for it failed. A bill keeps this because the invoice it creates holds no month
 of an invoice that counts, and every failed invoice it overlaps is one it replaces or one already
 replaced.
+
+`ZektorVerified/Processes/DatabaseLifecycle.lean`: one database's status, as the backend's TLA+
+model `verification/database-lifecycle` draws it from every place the code writes it: orders,
+provisioning, plan changes, restores over it, upgrades, platform moves, dunning's stop, start and
+deletion, the customer's deletion and the teardown jobs. TLC checks its 35 states; here any number
+of queued teardowns. Where the TLA+ model and the code differ, the code wins: a deletion reads the
+row and then writes Deleting (the TLA+ model makes it one step), and the customer may delete a
+database that is already being deleted. A restore starts from any status but Maintenance, and the
+teardown refuses a database not being deleted.
+
+| Theorem | Says |
+|---|---|
+| `deletedNeverLive_invariant` | In the code as it is, a deleted database is never live again: once `DeletedAt` is set it shows Deleted, or at worst Deleting. |
+| `deletedIsFinal_invariant` | A deleted database stays Deleted (the TLA+ rule `DeletedIsFinal`), once a deletion writes Deleting only over the status it read. The code lacks that check. |
+| `deletingHasATeardown_invariant` | With that check, a database being deleted always has a teardown on its way. |
+| `maintenanceHasAJob_invariant` | With or without it, a database in Maintenance has the upgrade or the move running that put it there and ends it. |
+| `deletedIsFinal_breaks` | The code breaks `DeletedIsFinal` in seven steps: a second delete of a database being deleted reads Deleting, the first teardown writes Deleted, and the second request writes Deleting over it. |
+| `deletingHasATeardown_breaks` | The database is then left Deleting for good: the second request's teardown sees `DeletedAt` set and writes nothing. |
+| `deletedIsFinal_breaks_withoutProvisionCheck` | Without provisioning's check (bug 10), provisioning writes Active over Deleted. |
+| `deletedIsFinal_breaks_withoutTeardownGuard` | Without the teardown's guard, a second teardown that fails writes Error over Deleted. |
+| `stoppedRestoredWithoutPaying` | A database stopped by dunning becomes Active through a restore over it, without a payment: no request refuses a restore of a stopped database. |
+
+Each step names the method it models (`InstanceProvisioner`, `JobStatus.TrySetAsync` and
+`TryMarkDeletedAsync`, `CnpgRestore.PerformCnpgRestoreAsync`, `MajorUpgradeService`,
+`MinorUpgradeService`, the four move services, `DunningService`, `InstanceDeletion`). Left out, as
+in the TLA+ model: branches and high availability, storage growth, Valkey's statuses, and who may
+call what. Each kind of job runs once at a time, one deletion request is between its read and
+its write at a time, and a teardown is one step (in the code it works for minutes between its
+read and its write).
 
 ## How it reaches C#
 
