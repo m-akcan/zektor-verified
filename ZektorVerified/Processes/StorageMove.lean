@@ -1835,7 +1835,7 @@ theorem RowFrom.step {G : Guards} {s t : State} (h : RowFrom s.v) (hst : Step G 
   | mvPlan j _ _ _ _ _ _ hplan =>
     obtain ⟨_, _, _, _, hneq, henc⟩ := hplan
     intro a b hr
-    simp only [State.dequeue, Option.some.injEq, Prod.mk.injEq] at hr
+    simp only [Option.some.injEq, Prod.mk.injEq] at hr
     rw [← hr.1]
     exact fun e => henc ⟨e, fun e2 => hneq (by rw [e, e2])⟩
   | _ =>
