@@ -16,7 +16,7 @@ exhaustively (5,031 combinations).
 
 ## Results
 
-Run on 2026-12-02 against backend 3.51.0 (commit `a318e50`):
+Run on 2026-12-10 against backend 3.73.3 (commit `61ea5f3`):
 
 | Check | Result |
 |---|---|
