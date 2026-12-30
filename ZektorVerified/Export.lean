@@ -118,6 +118,22 @@ def billVatAmount (n r : UInt64) : UInt64 := (applyVat n.toNat r.toNat).2.toUInt
 @[export zv_bill_vat_from_gross]
 def billVatFromGross (g r : UInt64) : UInt64 := (vatFromGross g.toNat r.toNat).toUInt64
 
+@[export zv_bill_prepay_applied]
+def billPrepayApplied (balance vat owed : UInt64) : UInt64 :=
+  (applyPrepay balance.toNat vat.toNat owed.toNat).applied.toUInt64
+
+@[export zv_bill_prepay_vat]
+def billPrepayVat (balance vat owed : UInt64) : UInt64 :=
+  (applyPrepay balance.toNat vat.toNat owed.toNat).vat.toUInt64
+
+@[export zv_bill_prepay_bonus]
+def billPrepayBonus (balance vat owed : UInt64) : UInt64 :=
+  (applyPrepay balance.toNat vat.toNat owed.toNat).bonus.toUInt64
+
+@[export zv_bill_prepay_due]
+def billPrepayDue (balance vat owed : UInt64) : UInt64 :=
+  (applyPrepay balance.toNat vat.toNat owed.toNat).due.toUInt64
+
 theorem billStretchGross_spec (p c h H r : UInt64) :
     billStretchGross p c h H r = (stretchGross p.toNat c.toNat h.toNat H.toNat r.toNat).toUInt64 := rfl
 
@@ -142,6 +158,12 @@ theorem billVat_spec (n r g : UInt64) :
     billVatGross n r = (applyVat n.toNat r.toNat).1.toUInt64 ∧
     billVatAmount n r = (applyVat n.toNat r.toNat).2.toUInt64 ∧
     billVatFromGross g r = (vatFromGross g.toNat r.toNat).toUInt64 := ⟨rfl, rfl, rfl⟩
+
+theorem billPrepay_spec (b v o : UInt64) :
+    billPrepayApplied b v o = (applyPrepay b.toNat v.toNat o.toNat).applied.toUInt64 ∧
+    billPrepayVat b v o = (applyPrepay b.toNat v.toNat o.toNat).vat.toUInt64 ∧
+    billPrepayBonus b v o = (applyPrepay b.toNat v.toNat o.toNat).bonus.toUInt64 ∧
+    billPrepayDue b v o = (applyPrepay b.toNat v.toNat o.toNat).due.toUInt64 := ⟨rfl, rfl, rfl, rfl⟩
 
 /-! ## Storage
 

@@ -11,6 +11,11 @@ one step (`JobStatus.TrySetAsync` is one conditional `UPDATE`); so is a teardown
 works for minutes between its read and its write. At most one customer's deletion and one
 dunning's are between their read and their write at a time.
 
+Read again against backend commit `fa9e91f` (3.81.9): the steps below are still what the code does.
+What it refuses in addition since, such as a restore beside a plan change or a job that runs again
+after its action ended, only takes runs away, so what is proven for every run still holds. How a
+copy is cleaned before it is used is in `Processes/CopyCleaning.lean`.
+
 The backend code each step models:
 
 * `order`: `InstanceCreation` (an order), `InstanceBranches` (a branch), `RestoreJobs` (a restore

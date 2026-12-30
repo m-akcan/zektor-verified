@@ -14,20 +14,20 @@ way: its Lean model names the backend method each step stands for.
 Every process the backend model-checks with TLA+ (a billing month, deferred months and dunning,
 a database's lifecycle, free trials, the major upgrade, HA databases) is also proven in Lean, for
 any number of requests, months, restarts or databases where TLC checks a few. Storage and
-server moves are modelled here from the code, for their safety; the backend's TLA+ models of
+server moves, and the annual prepaid balance over its life, are modelled here from the code, for their safety; the backend's TLA+ models of
 them (`verification/storage-move/`, `verification/server-move/`) take the "eventually" side. Capacity has
 concurrency tests on a real Postgres, and the permission matrix is tested exhaustively (5,031
 combinations).
 
 ## Results
 
-Run on 2026-12-10 against backend 3.73.6 (commit `d706404`, #448):
+Run on 2026-12-30 against backend 3.81.9 (commit `fa9e91f`, #588):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 458 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 458) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 56 need none |
-| Differential tests against the backend's C# | 39 of 39 pass; random inputs, 20,000 cases per property |
+| `lake build` (every proof) | 499 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 499) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 57 need none |
+| Differential tests against the backend's C# | 40 of 40 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
 What the proofs turned up in the backend and was fixed early on (the process findings are under
@@ -73,6 +73,7 @@ admin must do something the page offers but shouldn't be done then.
 | 13d | Lifecycle: dunning queues its teardowns before its save, so a teardown that starts first finds the database not being deleted and refuses it. Not modelled (one step here). | Bad timing | Open |
 | 14 | Server move: the check accepted an encrypted database while the target's encryption was ready; it stopped being ready and the copy landed on the plain dataset (`encLost_before439`). | Bad timing | Fixed in #439 |
 | 15 | Server move, found against 3.73.5: a deletion completes while the run writes the route, then the route writes fail. The catch read the status loaded before the deletion, so the push was "Move half-finished", whose hand fix finishes the move: the copy stayed, booked and routed to, for a deleted database (`halfFinished_afterDeletion_before448`). 3.73.4 took the copy and the reservation away here (`deletedDuringRoute_cleared_before446`); 3.73.6 reads the status again and puts it back (`routeFails_deleted_putsBack`). | Bad timing | Fixed in 3.73.6 (#448) |
+| 16 | Prepay: a month draws on the prepaid balance and its remainder fails; a refund takes that month's bonus back; the month is billed again with the bonus anew; the next refund takes it back a second time (`bonusTakenOnce_breaks`). A test against the backend gave the same amounts. | A failed month billed again after a refund, then another prepayment refunded | Open |
 
 ## What is proven
 
@@ -99,6 +100,10 @@ where it does, and flooring where it does).
 | `draft_sum` | An invoice's lines add up exactly to its total. |
 | `groupGross_close`, `groupGross_half_a_cent` | Rounding a group once is off by at most half a cent, and half a cent happens. |
 | `credit_step` | Credit applied is the smaller of credit and total; charged plus applied is the total; the credit left is the credit less what was applied, never negative. |
+| `prepayWhole_close` | What pays a month in full from the annual prepaid balance is ten twelfths of it, within half a cent. |
+| `prepay_step` | A month drawn on the prepaid balance adds up: what the balance gives, the bonus and what is charged are the month. No more is taken than the balance and its VAT hold, a balance that is used up has given all its VAT, and one that covers the month leaves nothing to charge. |
+| `prepay_bonus` | The bonus is a fifth of what the balance gives, within three fifths of a cent. |
+| `prepay_year` | Ten months paid ahead pay twelve equal ones, within six cents of rounding over the year. |
 | `applyVat_adds_up` | At 19 % and 0 %, gross is net plus VAT for any net of whole cents (not at every rate, and not for fractions of a cent: both shown). |
 | `vatFromGross_close`, `vatFromGross_inverts_applyVat` | The VAT taken back out of a gross is within half a cent of what it contains, and is exactly the VAT `ApplyVat` added. |
 
@@ -145,6 +150,7 @@ export computes the proven definition.
 
 | Theorem | Says |
 |---|---|
+| `billPrepay_spec` | The prepay exports compute `applyPrepay`. |
 | `storage_spec` | The storage exports compute `gbOf`, `abovePlanCents`, `keptMb` and `poolGb`. |
 | `aclDocument_spec` | The IP rule export computes `publish` on the rules it is given. |
 
@@ -152,8 +158,8 @@ export computes the proven definition.
 
 `ZektorVerified/Processes/BillingMonth.lean`: one customer's month in Admin → Billing, as the
 backend's TLA+ model `verification/billing-month` describes it, for any number of requests, any
-amount, any starting credit and any number of invoices (TLC checks two requests, an amount of 2 and
-a credit of 1). Admin requests bill or defer the month; each reads first and writes later. Mollie
+amount, any starting credit and prepaid balance, and any number of invoices (TLC checks two requests,
+an amount of 2, a credit of 1 and a prepaid balance of 1). Admin requests bill or defer the month; each reads first and writes later. Mollie
 answers and dunning collects or gives up in between. With the customer lock (`ICustomerLock`, a
 Postgres advisory lock that Bill and Defer hold from before they read until they have saved):
 
@@ -163,16 +169,36 @@ Postgres advisory lock that Bill and Defer hold from before they read until they
 | `chargedOnce_invariant` | The month is paid at most once. |
 | `notDeferredAndInvoiced_invariant` | A deferred month is never also invoiced. |
 | `creditKept_invariant` | Credit is never created or lost: the account's credit plus what invoices used is what the customer started with. |
-| `today_breaks_every_rule` | Without the lock, every rule breaks: two Bills that both check before either writes make two invoices, spend the credit twice and can be paid twice; a Bill and a Defer that both check first leave the month deferred and invoiced. |
+| `prepaidKept_invariant` | The same for the annual prepaid balance: what is left plus what invoices took is what the customer started with, also when a failed month is billed again. |
+| `today_breaks_every_rule` | Without the lock, every rule breaks: two Bills that both check before either writes make two invoices, spend the credit and the prepaid balance twice and can be paid twice; a Bill and a Defer that both check first leave the month deferred and invoiced. |
 
 Each step names the method it models: Bill is `MonthlyBilling.RebillCustomer` and
-`ProcessCustomerBilling` (credit spent with `Billing.applyCredit`, as `ApplyCredit`), Defer is
+`ProcessCustomerBilling` (credit spent with `Billing.applyCredit`, as `ApplyCredit`, then the prepaid
+balance with `Billing.applyPrepay`, as `ApplyPrepay`), Defer is
 `DeferCustomer`, Mollie's answer is `PaymentWebhookHandler.HandlePaymentWebhook`, and dunning is
 `DunningService`. The model follows the code where it says more than the TLA+ model: a bill can also
 be paid by credit, fail before Mollie made a payment (nothing collects it), or defer the month
 itself; and the invoices a bill replaces are all failed ones, as `ReplacedInvoicesAsync` finds them.
 Left out: lost and adopted payments, payments made from dunning, and several months
-(`verification/billing-deferrals`); amounts other than credit; emails and PDFs.
+(`verification/billing-deferrals`); amounts other than credit and prepay; emails and PDFs.
+
+`ZektorVerified/Processes/PrepayBalance.lean`: the annual prepaid balance over its life
+(`PrepayService`, `InvoicePlanner.PrepaidPoolAsync`), read from the code: prepayments collected, months
+that draw on it, months that fail and are billed again, and refunds. The backend stores no balance but
+adds it up from the invoices, and so does the model. For any number of each and any amounts:
+
+| Theorem | Says |
+|---|---|
+| `neverOverdrawn_invariant` | Neither the balance nor the VAT inside it falls below zero. |
+| `vatStatedOnce_invariant` | When the balance is used up or paid back, the months and refunds have deducted exactly the VAT the prepayments charged. |
+| `refund_closes` | A refund leaves nothing, so a second one is refused. |
+| `refundsWithinPaid_invariant` | All refunds, with what months still hold, never exceed what the customer prepaid. |
+| `bonusTakenOnce_invariant` | Refunds take each month's bonus back at most once, as long as no failed month from before a refund is billed again after it. |
+| `bonusTakenOnce_breaks` | The code allows that, and then takes the same bonus back twice: €4 for a month whose bonus is €2 (finding 16). Nine steps. |
+
+Every step runs under the customer lock, so it is one step here. Left out: the refusal to bill once
+the customer's VAT rate has changed, how Mollie pays a refund out over several payments, the reminder,
+and credit (`BillingMonth` above has both together, for one month).
 
 `ZektorVerified/Processes/BillingDeferrals.lean`: one customer over any number of months, as the
 backend's TLA+ model `verification/billing-deferrals` describes it in its widest configuration
@@ -201,8 +227,8 @@ Each step names the method it models (`MonthlyBilling.ProcessCustomerBilling` an
 (`PlanChargeAsync`) refuses for any month with usage, not deferred, between the first deferral the
 bill takes and the month billed. The TLA+ model checked only the months after the last one until
 m-akcan/HetznerPaaS#443.
-Left out, as in the TLA+ model: a payment Mollie is still collecting when a case is due, refunds
-and chargebacks, card checks, and when money was received.
+Left out, as in the TLA+ model: the annual prepaid balance (`BillingMonth` and `PrepayBalance` above),
+a payment Mollie is still collecting when a case is due, refunds and chargebacks, card checks, and when money was received.
 
 The first four rest on one invariant (`MInv` in `BillingDeferralsMoney.lean`). Its core: of two
 invoices that hold a common month, the older one is failed, collected by no case, holds no credit,
@@ -241,11 +267,28 @@ being deleted.
 Each step names the method it models (`InstanceProvisioner`, `JobStatus.TrySetAsync` and
 `TryMarkDeletedAsync`, `RestoreRequests`, `CnpgRestore.PerformCnpgRestoreAsync`,
 `MajorUpgradeService`, `MinorUpgradeService`, the four move services, `DunningService`,
-`InstanceDeletion`). Left out, as in the TLA+ model: branches and high availability, storage
+`InstanceDeletion`). Left out, as in the TLA+ model: high availability, storage
 growth, Valkey's statuses, and who may call what. Each kind of job runs once at a time, at most one
 customer's deletion and one dunning's are between their read and their write at a time, and a
 teardown is one step (in the code it works for minutes between its read and its write). Dunning
 queues its teardowns before it saves; here the save and the queueing are one step.
+
+`ZektorVerified/Processes/CopyCleaning.lean`: a branch, a restore into a new database and a restore over
+a branch, when the database they come from holds logins and sessions that no copy may keep. The backend
+cleans such a copy and sets its route again before it shows Active. The model runs next to everything
+`DatabaseLifecycle` does to a database, for any number of restores, each step by step, each of which can
+fail, or die and run again from its start. The two rules are the TLA+ model's
+(`verification/database-lifecycle`), which has one restore at a time:
+
+| Theorem | Says |
+|---|---|
+| `activeIsCleaned_invariant` | With one restore over a copy at a time, no copy is Active while it holds its source's logins or sessions. |
+| `activeIsReachable_invariant` | With one restore at a time, an active copy has the route that a restore took away, also if that restore failed or died. |
+| `deletedNeverLive_invariant` | A deleted copy is never live again, however many restores run. |
+| `activeIsCleaned_breaks_byTwoRestores`, `activeIsReachable_breaks_byTwoRestores` | Both rules need one restore at a time: with two at once, the first can write Active while the second recovers its backup. |
+| `activeIsCleaned_breaks_withoutCleaning`, `activeIsReachable_breaks_withoutRoute` | Without the cleaning, or without setting the route again, the rules break. |
+
+Left out: the route a plan change sets (refused beside a restore since 3.79.7), and who may call what.
 
 `ZektorVerified/Processes/TrialLifecycle.lean`: a free trial, as the backend's TLA+ model
 `verification/trial-lifecycle` describes it: start, keep free, claim, the copy job, admin retries
@@ -542,7 +585,7 @@ Two ways, both in this repo:
 2. **Differential tests.** `dotnet/Zektor.Verified.Tests` runs the backend's own `CidrRange`
    against the proven functions on random addresses and prefixes (FsCheck, 20,000 cases per
    property, IPv4 and IPv6), and its `BillingArithmetic` on random prices, stretches, shares,
-   credit and VAT rates (20,000 cases per function), its storage rules (`StorageGrowthService`,
+   credit, prepaid balances and VAT rates (20,000 cases per function), its storage rules (`StorageGrowthService`,
    the plan change in `BuildScaledConfig`, `StoragePoolService.RequiredSizeGb`) on random sizes,
    weighted to where rounding turns, the invoice lines for storage above the plan
    (`BillingPricing.StorageLines`, rounded and split as `AppendLines` does) on random stretches,
