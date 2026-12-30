@@ -622,4 +622,103 @@ theorem vatFromGross_lines_vs_total :
 theorem rate_on_net_shown : vatFromGross 3 1900 = 0 ∧ roundHalfEven ((3 - 0) * 1900) 10000 = 1 := by
   decide
 
+/-! ## 5. Annual prepay
+
+A customer pays ten months ahead, and every €1 of that balance pays €1.20 of the monthly invoices
+(`BillingArithmetic.ApplyPrepay`). `owed` is what a month still costs after account credit. A balance
+that covers it gives ten twelfths of it, and the rest is the bonus; a smaller one is all taken, with a
+fifth of it as the bonus, and what is left is charged. The VAT inside what is taken is the balance's
+VAT in proportion, and all of it once the balance is used up. -/
+
+/-- What a month takes from the prepaid balance: `applied`, the VAT inside it, the `bonus` on top, and
+what is left to charge (`due`). -/
+structure PrepayDraw where
+  applied : Nat
+  vat : Nat
+  bonus : Nat
+  due : Nat
+  deriving DecidableEq, Repr
+
+/-- What pays a month of `owed` in full: ten twelfths of it. -/
+def prepayWhole (owed : Nat) : Nat := roundHalfUp (owed * 10) 12
+
+/-- `BillingArithmetic.ApplyPrepay`: a month of `owed` drawn on a balance that holds `vat` of VAT. -/
+def applyPrepay (balance vat owed : Nat) : PrepayDraw :=
+  if balance = 0 ∨ owed = 0 then ⟨0, 0, 0, owed⟩ else
+  let applied := min balance (prepayWhole owed)
+  let bonus := if applied = prepayWhole owed then owed - applied else roundHalfUp applied 5
+  ⟨applied, if applied = balance then vat else roundHalfUp (vat * applied) balance, bonus,
+    owed - applied - bonus⟩
+
+/-- Ten twelfths of a month are within half a cent, and never more than the month. -/
+theorem prepayWhole_close (owed : Nat) :
+    10 * owed < 12 * prepayWhole owed + 6 ∧ 12 * prepayWhole owed ≤ 10 * owed + 6 ∧
+      prepayWhole owed ≤ owed := by
+  have h := roundHalfUp_close (a := owed * 10) (b := 12) (by omega)
+  unfold prepayWhole
+  generalize roundHalfUp (owed * 10) 12 = q at *
+  omega
+
+/-- Rounding half up a part of `v` that is at most all of it gives at most `v`. -/
+theorem roundHalfUp_part_le {v a b : Nat} (hb : 0 < b) (h : a ≤ b) : roundHalfUp (v * a) b ≤ v := by
+  have hm : v * a ≤ v * b := Nat.mul_le_mul_left v h
+  have hc := (roundHalfUp_close (a := v * a) hb).2
+  apply Nat.le_of_lt_succ
+  apply Nat.lt_of_mul_lt_mul_right (a := 2 * b)
+  have e1 : roundHalfUp (v * a) b * (2 * b) = 2 * (roundHalfUp (v * a) b * b) := by
+    rw [Nat.mul_left_comm]
+  have e2 : (v + 1) * (2 * b) = 2 * (v * b) + 2 * b := by
+    rw [Nat.add_mul, Nat.one_mul, Nat.mul_left_comm]
+  rw [Nat.succ_eq_add_one, e1, e2]
+  omega
+
+/-- **A month drawn on a prepaid balance adds up.** What the balance gives, the bonus and what is
+charged are exactly the month. No more is taken than the balance holds, nor more VAT than is in it,
+and a balance that is used up has given all its VAT: over its life it deducts the VAT it charged, to
+the cent. A balance of ten twelfths of the month or more leaves nothing to charge. -/
+theorem prepay_step (balance vat owed : Nat) :
+    let d := applyPrepay balance vat owed
+    d.applied + d.bonus + d.due = owed ∧ d.applied ≤ balance ∧ d.vat ≤ vat ∧
+      (0 < owed → 0 < balance → d.applied = balance → d.vat = vat) ∧
+      (prepayWhole owed ≤ balance → 0 < balance → d.due = 0) := by
+  have hw := prepayWhole_close owed
+  have hs := roundHalfUp_close (a := balance) (b := 5) (by omega)
+  simp only [applyPrepay]
+  split
+  · rename_i h; refine ⟨by simp, by simp, by simp, ?_, ?_⟩ <;> simp <;> omega
+  · rename_i h
+    rw [not_or] at h
+    have hv := roundHalfUp_part_le (v := vat) (a := min balance (prepayWhole owed)) (b := balance)
+      (by omega) (Nat.min_le_left _ _)
+    dsimp only
+    refine ⟨?_, Nat.min_le_left _ _, ?_, ?_, ?_⟩
+    · by_cases hc : prepayWhole owed ≤ balance
+      · rw [Nat.min_eq_right hc, ite_eq_left rfl]; omega
+      · have hm : min balance (prepayWhole owed) = balance := Nat.min_eq_left (by omega)
+        rw [hm, ite_eq_right (by omega)]; omega
+    · split <;> simp_all
+    · intro _ _ he; rw [ite_eq_left he]
+    · intro hc _; rw [Nat.min_eq_right hc, ite_eq_left rfl]; omega
+
+/-- **The bonus is a fifth of what the balance gives**, within three fifths of a cent. -/
+theorem prepay_bonus (balance vat owed : Nat) :
+    5 * (applyPrepay balance vat owed).bonus ≤ (applyPrepay balance vat owed).applied + 3 ∧
+      (applyPrepay balance vat owed).applied ≤ 5 * (applyPrepay balance vat owed).bonus + 3 := by
+  have hw := prepayWhole_close owed
+  have hs := roundHalfUp_close (a := balance) (b := 5) (by omega)
+  unfold applyPrepay
+  split
+  · simp
+  · dsimp only
+    by_cases hc : prepayWhole owed ≤ balance
+    · rw [Nat.min_eq_right hc, ite_eq_left rfl]; omega
+    · have hm : min balance (prepayWhole owed) = balance := Nat.min_eq_left (by omega)
+      rw [hm, ite_eq_right (by omega)]; omega
+
+/-- **Ten months paid ahead pay twelve.** Twelve equal months take ten months' price, give or take
+six cents of rounding over the year. -/
+theorem prepay_year (month : Nat) :
+    12 * prepayWhole month ≤ 10 * month + 6 ∧ 10 * month ≤ 12 * prepayWhole month + 6 := by
+  have := prepayWhole_close month; omega
+
 end ZektorVerified.Billing

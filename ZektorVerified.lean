@@ -4,9 +4,11 @@ import ZektorVerified.Storage
 import ZektorVerified.IpAcl
 import ZektorVerified.Export
 import ZektorVerified.Processes.BillingMonth
+import ZektorVerified.Processes.PrepayBalance
 import ZektorVerified.Processes.BillingDeferrals
 import ZektorVerified.Processes.BillingDeferralsMoney
 import ZektorVerified.Processes.DatabaseLifecycle
+import ZektorVerified.Processes.CopyCleaning
 import ZektorVerified.Processes.TrialLifecycle
 import ZektorVerified.Processes.MajorUpgrade
 import ZektorVerified.Processes.HaSwitchover

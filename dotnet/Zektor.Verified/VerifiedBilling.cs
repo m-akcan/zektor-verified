@@ -93,6 +93,19 @@ public static partial class VerifiedBilling
                 zv_bill_credit_remaining(creditCents, totalCents));
     }
 
+    /// <summary>
+    /// A month of <paramref name="owedCents"/> drawn on a prepaid balance: what it takes, the VAT inside
+    /// that, the bonus on top, and what is left to charge.
+    /// </summary>
+    public static (ulong Applied, ulong Vat, ulong Bonus, ulong Due) ApplyPrepay(ulong balanceCents, ulong vatCents, ulong owedCents)
+    {
+        Native.EnsureThread();
+        return (zv_bill_prepay_applied(balanceCents, vatCents, owedCents),
+                zv_bill_prepay_vat(balanceCents, vatCents, owedCents),
+                zv_bill_prepay_bonus(balanceCents, vatCents, owedCents),
+                zv_bill_prepay_due(balanceCents, vatCents, owedCents));
+    }
+
     /// <summary>VAT on a net of <paramref name="netMillionths"/> millionths of a euro: (gross, VAT) in cents.</summary>
     public static (ulong Gross, ulong Vat) ApplyVat(ulong netMillionths, ulong rate)
     {
@@ -130,6 +143,10 @@ public static partial class VerifiedBilling
     [LibraryImport(Library)] private static partial ulong zv_bill_credit_applied(long credit, ulong total);
     [LibraryImport(Library)] private static partial ulong zv_bill_credit_charged(long credit, ulong total);
     [LibraryImport(Library)] private static partial long zv_bill_credit_remaining(long credit, ulong total);
+    [LibraryImport(Library)] private static partial ulong zv_bill_prepay_applied(ulong balance, ulong vat, ulong owed);
+    [LibraryImport(Library)] private static partial ulong zv_bill_prepay_vat(ulong balance, ulong vat, ulong owed);
+    [LibraryImport(Library)] private static partial ulong zv_bill_prepay_bonus(ulong balance, ulong vat, ulong owed);
+    [LibraryImport(Library)] private static partial ulong zv_bill_prepay_due(ulong balance, ulong vat, ulong owed);
     [LibraryImport(Library)] private static partial ulong zv_bill_vat_gross(ulong n, ulong r);
     [LibraryImport(Library)] private static partial ulong zv_bill_vat_amount(ulong n, ulong r);
     [LibraryImport(Library)] private static partial ulong zv_bill_vat_from_gross(ulong g, ulong r);

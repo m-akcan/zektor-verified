@@ -143,6 +143,29 @@ public class BillingDifferentialTests
         return Cents(applied) == lean.Applied && Cents(charged) == lean.Charged && remaining * 100m == lean.Remaining;
     });
 
+    // ---- annual prepay ----
+
+    /// <summary>A balance with its VAT, and a month: small ones, any, and one the balance just covers or just doesn't.</summary>
+    private static readonly Gen<(ulong Balance, ulong Vat, ulong Owed)> Prepays =
+        from owed in Gen.Frequency((1, Gen.Constant(0L)), (4, Between(1, 1_000)), (6, Between(1, 100_000_000)))
+        from balance in Gen.Frequency(
+            (1, Gen.Constant(0L)),
+            (3, Between(1, 1_000)),
+            (3, Between(-2, 2).Select(d => Math.Max(0, owed * 10 / 12 + d))),
+            (6, Between(1, 1_000_000_000)))
+        from vat in Gen.Frequency(
+            (3, Rate.Select(r => (long)VerifiedBilling.VatFromGross((ulong)balance, r))),
+            (1, Between(0, balance)))
+        select ((ulong)balance, (ulong)vat, (ulong)owed);
+
+    [Property(MaxTest = Runs)]
+    public Property Prepay_AgreesWithBackend() => Prop.ForAll(Arb.From(Prepays), x =>
+    {
+        var draw = BillingArithmetic.ApplyPrepay(x.Balance / 100m, x.Vat / 100m, x.Owed / 100m);
+        return (Cents(draw.Applied), Cents(draw.AppliedVat), Cents(draw.Bonus), Cents(draw.Due)) ==
+               VerifiedBilling.ApplyPrepay(x.Balance, x.Vat, x.Owed);
+    });
+
     // ---- 4. VAT ----
 
     private static readonly Gen<(ulong NetMillionths, ulong Rate)> Nets =

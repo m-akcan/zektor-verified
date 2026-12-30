@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1102" height="992" viewBox="0 0 1102 992" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
-<rect width="1102" height="992" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1102" height="1070" viewBox="0 0 1102 1070" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="1102" height="1070" rx="14" fill="#ffffff" stroke="#d0d7de"/>
 <text x="24" y="44" font-size="22" font-weight="700" fill="#1f2328">What is proven in Lean, and what is open</text>
-<text x="24" y="70" font-size="14" fill="#59636e">458 theorems, standard axioms only · billing, storage and IP functions also run against the backend on 20,000 random cases; processes model the code</text>
+<text x="24" y="70" font-size="14" fill="#59636e">499 theorems, standard axioms only · billing, storage and IP functions also run against the backend on 20,000 random cases; processes model the code</text>
 <text x="24" y="110" font-size="16" font-weight="700" fill="#1f2328">Billing</text>
 <text x="24" y="129" font-size="12.5" fill="#59636e">invoices, in whole cents</text>
 <rect x="24" y="142" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
@@ -29,6 +29,10 @@
 <text x="36" y="588" font-size="12.5" fill="#14532d">or more GB never cost less</text>
 <rect x="24" y="610" width="250" height="66" rx="9" fill="#f9fafb" stroke="#9ca3af" stroke-width="1.4" stroke-dasharray="5 4"/>
 <text x="36" y="648" font-size="14" font-weight="600" fill="#4b5563">VAT total on the invoice PDF</text>
+<rect x="24" y="688" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
+<text x="36" y="710" font-size="14" font-weight="600" fill="#14532d">Annual prepay</text>
+<text x="36" y="728" font-size="12.5" fill="#14532d">draw + bonus + charged = the month;</text>
+<text x="36" y="744" font-size="12.5" fill="#14532d">never overdrawn, VAT stated once</text>
 <text x="292" y="110" font-size="16" font-weight="700" fill="#1f2328">Storage</text>
 <text x="292" y="129" font-size="12.5" fill="#59636e">databases and node pools</text>
 <rect x="292" y="142" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
@@ -100,10 +104,14 @@
 <text x="840" y="866" font-size="14" font-weight="600" fill="#14532d">Server moves</text>
 <text x="840" y="884" font-size="12.5" fill="#14532d">one at a time, never both unbooked,</text>
 <text x="840" y="900" font-size="12.5" fill="#14532d">original deleted last, encryption kept</text>
-<rect x="24" y="945" width="18" height="18" rx="4" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
-<text x="50" y="959" font-size="13" fill="#1f2328">Proven in Lean</text>
-<rect x="180.8" y="945" width="18" height="18" rx="4" fill="#fef3c7" stroke="#b45309" stroke-width="1.4"/>
-<text x="206.8" y="959" font-size="13" fill="#1f2328">Tested, not proven</text>
-<rect x="366.4" y="945" width="18" height="18" rx="4" fill="#f9fafb" stroke="#9ca3af" stroke-width="1.4" stroke-dasharray="5 4"/>
-<text x="392.4" y="959" font-size="13" fill="#1f2328">Open</text>
+<rect x="828" y="922" width="250" height="66" rx="9" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
+<text x="840" y="944" font-size="14" font-weight="600" fill="#14532d">Copies, cleaned before use</text>
+<text x="840" y="962" font-size="12.5" fill="#14532d">no old logins, and a route, once</text>
+<text x="840" y="978" font-size="12.5" fill="#14532d">active, one restore at a time</text>
+<rect x="24" y="1023" width="18" height="18" rx="4" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
+<text x="50" y="1037" font-size="13" fill="#1f2328">Proven in Lean</text>
+<rect x="180.8" y="1023" width="18" height="18" rx="4" fill="#fef3c7" stroke="#b45309" stroke-width="1.4"/>
+<text x="206.8" y="1037" font-size="13" fill="#1f2328">Tested, not proven</text>
+<rect x="366.4" y="1023" width="18" height="18" rx="4" fill="#f9fafb" stroke="#9ca3af" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="392.4" y="1037" font-size="13" fill="#1f2328">Open</text>
 </svg>
