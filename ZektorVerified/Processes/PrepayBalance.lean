@@ -20,7 +20,9 @@ The backend code each step models, each under the customer lock, so one step her
   took, with its VAT and its bonus; the new one is a `bill`. The code does both in one transaction.
 * `refund`: `PrepayService.RefundAsync`. It pays back the balance less the bonus months got since the
   last refund, never below zero, and its row takes the whole balance and its VAT. It refuses when
-  there is no balance.
+  there is no balance. A failed month from before a refund that is billed again has its bonus on a new
+  invoice; since backend #592 a refund leaves out what an earlier one took for it (`takenTooMuch`).
+  `fixed` is whether it does.
 
 The numbers of payments, months and refunds are unbounded, and so are the amounts. Left out: the
 refusal to bill once the customer's VAT rate has changed, how Mollie pays a refund out over several
@@ -71,11 +73,21 @@ def balanceVat (s : State) : Int := s.paidVat - (total Month.vat s.months + tota
 /-- A month's bonus, if it was billed since the last refund. -/
 def freshBonus (m : Month) : Nat := if m.fresh then m.bonus else 0
 
+/-- A month's bonus, if it was billed before the last refund. -/
+def oldBonus (m : Month) : Nat := if m.fresh then 0 else m.bonus
+
+/-- What refunds kept of the balance: the bonus they took back. -/
+def withheld (s : State) : Int := total Refund.applied s.refunds - total Refund.amount s.refunds
+
+/-- What refunds took back for months whose invoice has since been replaced. -/
+def takenTooMuch (s : State) : Nat := (withheld s - total oldBonus s.months).toNat
+
 /-- What a refund takes back (`BonusSinceRefund`). -/
-def bonusSinceRefund (s : State) : Nat := total freshBonus s.months
+def bonusSinceRefund (fixed : Bool) (s : State) : Nat :=
+  total freshBonus s.months - if fixed then takenTooMuch s else 0
 
 /-- What a refund pays (`PrepayService.RefundOf`): the balance less the bonus, never below zero. -/
-def refundOf (s : State) : Nat := (balance s - bonusSinceRefund s).toNat
+def refundOf (fixed : Bool) (s : State) : Nat := (balance s - bonusSinceRefund fixed s).toNat
 
 /-- The invoice of a month of `owed` cents. -/
 def billed (s : State) (owed : Nat) : Month :=
@@ -83,27 +95,25 @@ def billed (s : State) (owed : Nat) : Month :=
   ⟨d.applied, d.vat, d.bonus, false, true⟩
 
 /-- A refund: the rest is paid back, and every month's bonus counts as taken back. -/
-def refunded (s : State) : State :=
+def refunded (fixed : Bool) (s : State) : State :=
   { s with months := s.months.map ({ · with fresh := false }),
-           refunds := s.refunds ++ [⟨(balance s).toNat, (balanceVat s).toNat, refundOf s⟩] }
+           refunds := s.refunds ++ [⟨(balance s).toNat, (balanceVat s).toNat, refundOf fixed s⟩] }
 
-/-- One step. `old` is whether a failed month from before a refund can still be billed again, which
-gives back a bonus the refund took; in the code it can. -/
-inductive Step (old : Bool) : State → State → Prop
+/-- One step, with a refund that leaves out what earlier ones took for replaced months, or not. -/
+inductive Step (fixed : Bool) : State → State → Prop
   | pays (s : State) (amount vat : Nat) : 0 < amount →
-      Step old s { s with paid := s.paid + amount, paidVat := s.paidVat + vat }
-  | bill (s : State) (owed : Nat) : Step old s { s with months := s.months ++ [billed s owed] }
+      Step fixed s { s with paid := s.paid + amount, paidVat := s.paidVat + vat }
+  | bill (s : State) (owed : Nat) : Step fixed s { s with months := s.months ++ [billed s owed] }
   | fails (s : State) (k : Nat) (m : Month) : s.months[k]? = some m →
-      Step old s { s with months := s.months.set k { m with failed := true } }
+      Step fixed s { s with months := s.months.set k { m with failed := true } }
   | release (s : State) (k : Nat) (m : Month) : s.months[k]? = some m → m.failed = true →
-      (old = false → m.fresh = true) →
-      Step old s { s with months := s.months.set k ⟨0, 0, 0, true, m.fresh⟩ }
-  | refund (s : State) : 0 < balance s → Step old s (refunded s)
+      Step fixed s { s with months := s.months.set k ⟨0, 0, 0, true, m.fresh⟩ }
+  | refund (s : State) : 0 < balance s → Step fixed s (refunded fixed s)
 
 /-- The states reachable from nothing prepaid. -/
-inductive Reachable (old : Bool) : State → Prop
-  | init : Reachable old init
-  | step {s t : State} : Reachable old s → Step old s t → Reachable old t
+inductive Reachable (fixed : Bool) : State → Prop
+  | init : Reachable fixed init
+  | step {s t : State} : Reachable fixed s → Step fixed s t → Reachable fixed t
 
 /-! ## Sums -/
 
@@ -159,8 +169,8 @@ theorem inv_init : Inv init :=
    by simp [balance, balanceVat, init, total], by simp [init]⟩
 
 /-- After a refund nothing is left, and no VAT in it. -/
-theorem refunded_balance {s : State} (hb : 0 ≤ balance s) (hv : 0 ≤ balanceVat s) :
-    balance (refunded s) = 0 ∧ balanceVat (refunded s) = 0 := by
+theorem refunded_balance {fixed : Bool} {s : State} (hb : 0 ≤ balance s) (hv : 0 ≤ balanceVat s) :
+    balance (refunded fixed s) = 0 ∧ balanceVat (refunded fixed s) = 0 := by
   have e1 : total Month.applied (s.months.map ({ · with fresh := false })) = total Month.applied s.months := by
     rw [total_map]; rfl
   have e2 : total Month.vat (s.months.map ({ · with fresh := false })) = total Month.vat s.months := by
@@ -169,7 +179,7 @@ theorem refunded_balance {s : State} (hb : 0 ≤ balance s) (hv : 0 ≤ balanceV
   · simp only [balance, refunded, total_append, total_one, e1] at hb ⊢; omega
   · simp only [balanceVat, refunded, total_append, total_one, e2] at hv ⊢; omega
 
-theorem Inv.step {old : Bool} {s t : State} (h : Inv s) (hst : Step old s t) : Inv t := by
+theorem Inv.step {fixed : Bool} {s t : State} (h : Inv s) (hst : Step fixed s t) : Inv t := by
   obtain ⟨hb, hv, he, hm⟩ := h
   cases hst with
   | pays a v ha =>
@@ -212,7 +222,7 @@ theorem Inv.step {old : Bool} {s t : State} (h : Inv s) (hst : Step old s t) : I
       rcases List.mem_or_eq_of_mem_set hx with h | h
       · exact hm x h
       · subst h; exact hm m (List.mem_of_getElem? hk)
-  | release k m hk hf ho =>
+  | release k m hk hf =>
     have h1 := total_set Month.applied (y := ⟨0, 0, 0, true, m.fresh⟩) hk
     have h2 := total_set Month.vat (y := ⟨0, 0, 0, true, m.fresh⟩) hk
     have h3 := hm m (List.mem_of_getElem? hk)
@@ -226,14 +236,14 @@ theorem Inv.step {old : Bool} {s t : State} (h : Inv s) (hst : Step old s t) : I
       · exact hm x h
       · subst h; intro _; rfl
   | refund hp =>
-    have h := refunded_balance hb hv
+    have h := refunded_balance (fixed := fixed) hb hv
     refine ⟨by omega, by omega, fun _ => h.2, ?_⟩
     intro x hx
     simp only [refunded, List.mem_map] at hx
     obtain ⟨m, hmem, rfl⟩ := hx
     exact hm m hmem
 
-theorem inv_reachable {old : Bool} {s : State} (h : Reachable old s) : Inv s := by
+theorem inv_reachable {fixed : Bool} {s : State} (h : Reachable fixed s) : Inv s := by
   induction h with
   | init => exact inv_init
   | step _ hst ih => exact ih.step hst
@@ -242,23 +252,23 @@ theorem inv_reachable {old : Bool} {s : State} (h : Reachable old s) : Inv s := 
 
 /-- **The balance is never overdrawn.** Whatever is bought, billed, billed again and refunded, neither
 the balance nor the VAT inside it falls below zero. -/
-theorem neverOverdrawn_invariant {old : Bool} {s : State} (h : Reachable old s) :
+theorem neverOverdrawn_invariant {fixed : Bool} {s : State} (h : Reachable fixed s) :
     0 ≤ balance s ∧ 0 ≤ balanceVat s := ⟨(inv_reachable h).1, (inv_reachable h).2⟩
 
 /-- **The VAT of prepayments is stated once.** When the balance is used up or paid back, the months and
 refunds have deducted exactly the VAT the prepayments charged, to the cent. -/
-theorem vatStatedOnce_invariant {old : Bool} {s : State} (h : Reachable old s) (h0 : balance s = 0) :
+theorem vatStatedOnce_invariant {fixed : Bool} {s : State} (h : Reachable fixed s) (h0 : balance s = 0) :
     total Month.vat s.months + total Refund.vat s.refunds = s.paidVat := by
   have := (inv_reachable h).empty h0
   simp only [balanceVat] at this
   omega
 
 /-- **A refund closes the balance.** Nothing is left after it, so a second one is refused. -/
-theorem refund_closes {old : Bool} {s : State} (h : Reachable old s) :
-    balance (refunded s) = 0 ∧ ∀ t, Step old (refunded s) t → t ≠ refunded (refunded s) := by
-  have hz := (refunded_balance (inv_reachable h).1 (inv_reachable h).2).1
+theorem refund_closes {fixed : Bool} {s : State} (h : Reachable fixed s) :
+    balance (refunded fixed s) = 0 ∧ ∀ t, Step fixed (refunded fixed s) t → t ≠ refunded fixed (refunded fixed s) := by
+  have hz := (refunded_balance (fixed := fixed) (inv_reachable h).1 (inv_reachable h).2).1
   refine ⟨hz, fun t hst he => ?_⟩
-  have hlen : t.refunds.length = (refunded s).refunds.length + 1 := by rw [he]; simp [refunded]
+  have hlen : t.refunds.length = (refunded fixed s).refunds.length + 1 := by rw [he]; simp [refunded]
   cases hst with
   | refund hp => omega
   | _ => simp at hlen
@@ -268,7 +278,7 @@ def RefundsWithinTaken (s : State) : Prop := total Refund.amount s.refunds ≤ t
 
 /-- **No refund pays out money that isn't there.** All refunds together, with what months still hold,
 never exceed what the customer prepaid. -/
-theorem refundsWithinPaid_invariant {old : Bool} {s : State} (h : Reachable old s) :
+theorem refundsWithinPaid_invariant {fixed : Bool} {s : State} (h : Reachable fixed s) :
     total Refund.amount s.refunds + total Month.applied s.months ≤ s.paid := by
   have hr : RefundsWithinTaken s := by
     induction h with
@@ -285,14 +295,10 @@ theorem refundsWithinPaid_invariant {old : Bool} {s : State} (h : Reachable old 
 
 /-! ## The bonus a refund takes back -/
 
-/-- What refunds kept of the balance: the bonus they took back. -/
-def withheld (s : State) : Int := total Refund.applied s.refunds - total Refund.amount s.refunds
-
-/-- Refunds take back no more bonus than the months have. -/
-def BonusTakenOnce (s : State) : Prop := withheld s ≤ total Month.bonus s.months
-
-/-- A month's bonus that a refund has already taken back. -/
-def oldBonus (m : Month) : Nat := if m.fresh then 0 else m.bonus
+/-- A refund of `s` leaves refunds having taken back no more bonus than the months have, unless they had
+already before it. -/
+def BonusTakenOnce (fixed : Bool) (s : State) : Prop :=
+  withheld (refunded fixed s) ≤ max (withheld s) (total Month.bonus s.months)
 
 theorem bonus_split (l : List Month) : total Month.bonus l = total freshBonus l + total oldBonus l := by
   induction l with
@@ -302,68 +308,52 @@ theorem bonus_split (l : List Month) : total Month.bonus l = total freshBonus l 
     rw [ih]
     cases hf : m.fresh <;> simp [freshBonus, oldBonus, hf] <;> omega
 
-/-- **Each bonus is taken back at most once**, as long as no failed month from before a refund is billed
-again after it. -/
-theorem bonusTakenOnce_invariant {s : State} (h : Reachable false s) : BonusTakenOnce s := by
-  have key : withheld s ≤ total oldBonus s.months := by
-    induction h with
-    | init => simp [withheld, init, total]
-    | @step s t hr hst ih =>
-      cases hst with
-      | pays => exact ih
-      | bill o =>
-        simp only [withheld, total_append, total_one] at ih ⊢
-        simp only [oldBonus, billed]; simp; omega
-      | fails k m hk =>
-        have := total_set oldBonus (y := { m with failed := true }) hk
-        simp only [oldBonus] at this
-        simp only [withheld] at ih ⊢
-        omega
-      | release k m hk hf ho =>
-        have := total_set oldBonus (y := ⟨0, 0, 0, true, m.fresh⟩) hk
-        simp only [oldBonus, ho rfl] at this
-        simp only [withheld, ho rfl] at ih ⊢
-        simp at this
-        omega
-      | refund hp =>
-        have hs := bonus_split s.months
-        have he : total oldBonus (s.months.map ({ · with fresh := false })) = total Month.bonus s.months := by
-          rw [total_map]; rfl
-        simp only [withheld, refunded, total_append, total_one, he, refundOf, bonusSinceRefund] at ih ⊢
-        omega
-  have := bonus_split s.months
-  unfold BonusTakenOnce
+/-- **Each bonus is taken back at most once** (since backend #592): in any state, a refund takes back
+only bonus that months have and no refund took before, also when a failed month from before a refund was
+billed again. -/
+theorem bonusTakenOnce (s : State) : BonusTakenOnce true s := by
+  have hs := bonus_split s.months
+  simp only [BonusTakenOnce, withheld, refunded, total_append, total_one, refundOf, bonusSinceRefund,
+    takenTooMuch, ite_true]
   omega
 
-/-- The run of `bonusTakenOnce_breaks`: €10 prepaid, all of it drawn by a month of €23.80 with €2 of
-bonus, whose remainder fails; €100 more, paid back less the €2; the month billed again, with €2 of bonus
-again; €100 more, paid back less €2 again. -/
-def twiceTaken : State :=
-  refunded
-    { paid := 21000, paidVat := 0, refunds := [⟨10000, 0, 9800⟩],
-      months := [⟨0, 0, 0, true, false⟩, ⟨1000, 0, 200, false, true⟩] }
+/-- **The fix changes no other refund**: while refunds took no more than the months they were for still
+have, the refund pays the same with it. -/
+theorem refund_same {s : State} (h : withheld s ≤ total oldBonus s.months) :
+    refundOf true s = refundOf false s := by
+  have : takenTooMuch s = 0 := by unfold takenTooMuch; omega
+  simp [refundOf, bonusSinceRefund, this]
 
-/-- **A refund can take the same bonus back twice (the code).** A month draws on the balance and its
-remainder fails. A refund then takes that month's bonus back. When the month is billed again, the new
-invoice has the bonus anew and counts as billed since the refund, so the next refund takes it again:
-€4 is kept back for a month whose bonus is €2. -/
-theorem bonusTakenOnce_breaks : ∃ s, Reachable true s ∧ ¬ BonusTakenOnce s ∧
-    withheld s = 400 ∧ total Month.bonus s.months = 200 := by
-  have r1 : Reachable true ⟨1000, 0, [], []⟩ := .step .init (.pays _ 1000 0 (by decide))
-  have r2 : Reachable true ⟨1000, 0, [⟨1000, 0, 200, false, true⟩], []⟩ := .step r1 (.bill _ 2380)
-  have r3 : Reachable true ⟨1000, 0, [⟨1000, 0, 200, true, true⟩], []⟩ := .step r2 (.fails _ 0 ⟨1000, 0, 200, false, true⟩ rfl)
-  have r4 : Reachable true ⟨11000, 0, [⟨1000, 0, 200, true, true⟩], []⟩ :=
+/-- The state before the last refund of `bonusTakenOnce_breaks_beforeFix`: €10 prepaid, all of it drawn by
+a month of €23.80 with €2 of bonus, whose remainder failed; €100 more, paid back less the €2; the month
+billed again, with €2 of bonus again; €100 more. -/
+def billedAgain : State :=
+  { paid := 21000, paidVat := 0, refunds := [⟨10000, 0, 9800⟩],
+    months := [⟨0, 0, 0, true, false⟩, ⟨1000, 0, 200, false, true⟩] }
+
+/-- That state is reached, with the fix and without: the first refund is the same. -/
+theorem billedAgain_reachable (fixed : Bool) : Reachable fixed billedAgain := by
+  have r1 : Reachable fixed ⟨1000, 0, [], []⟩ := .step .init (.pays _ 1000 0 (by decide))
+  have r2 : Reachable fixed ⟨1000, 0, [⟨1000, 0, 200, false, true⟩], []⟩ := .step r1 (.bill _ 2380)
+  have r3 : Reachable fixed ⟨1000, 0, [⟨1000, 0, 200, true, true⟩], []⟩ :=
+    .step r2 (.fails _ 0 ⟨1000, 0, 200, false, true⟩ rfl)
+  have r4 : Reachable fixed ⟨11000, 0, [⟨1000, 0, 200, true, true⟩], []⟩ :=
     .step r3 (.pays _ 10000 0 (by decide))
-  have r5 : Reachable true ⟨11000, 0, [⟨1000, 0, 200, true, false⟩], [⟨10000, 0, 9800⟩]⟩ :=
-    .step r4 (.refund _ (by decide))
-  have r6 : Reachable true ⟨11000, 0, [⟨0, 0, 0, true, false⟩], [⟨10000, 0, 9800⟩]⟩ :=
-    .step r5 (.release _ 0 ⟨1000, 0, 200, true, false⟩ rfl rfl (by simp))
-  have r7 : Reachable true
+  have r5 : Reachable fixed ⟨11000, 0, [⟨1000, 0, 200, true, false⟩], [⟨10000, 0, 9800⟩]⟩ := by
+    have := Reachable.step r4 (.refund _ (by decide)); cases fixed <;> exact this
+  have r6 : Reachable fixed ⟨11000, 0, [⟨0, 0, 0, true, false⟩], [⟨10000, 0, 9800⟩]⟩ :=
+    .step r5 (.release _ 0 ⟨1000, 0, 200, true, false⟩ rfl rfl)
+  have r7 : Reachable fixed
       ⟨11000, 0, [⟨0, 0, 0, true, false⟩, ⟨1000, 0, 200, false, true⟩], [⟨10000, 0, 9800⟩]⟩ :=
     .step r6 (.bill _ 2380)
-  have r8 : Reachable true
-      ⟨21000, 0, [⟨0, 0, 0, true, false⟩, ⟨1000, 0, 200, false, true⟩], [⟨10000, 0, 9800⟩]⟩ :=
-    .step r7 (.pays _ 10000 0 (by decide))
-  exact ⟨twiceTaken, .step r8 (.refund _ (by decide)), by unfold BonusTakenOnce; decide, by decide, by decide⟩
+  exact .step r7 (.pays _ 10000 0 (by decide))
+
+/-- **Before the fix, a refund could take the same bonus back twice.** The new invoice of a month billed
+again has the bonus anew and counts as billed since the refund, so the next refund took it again: €98
+paid back of €100, €4 kept for a month whose bonus is €2. With the fix the refund pays €100. -/
+theorem bonusTakenOnce_breaks_beforeFix :
+    ∃ s, Reachable false s ∧ ¬ BonusTakenOnce false s ∧ refundOf false s = 9800 ∧
+      refundOf true s = 10000 :=
+  ⟨billedAgain, billedAgain_reachable false, by unfold BonusTakenOnce; decide, by decide, by decide⟩
 
 end ZektorVerified.Processes.PrepayBalance
