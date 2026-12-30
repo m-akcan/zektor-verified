@@ -25,8 +25,8 @@ Run on 2026-12-30 against backend 3.81.9 (commit `fa9e91f`, #588):
 
 | Check | Result |
 |---|---|
-| `lake build` (every proof) | 499 theorems, all closed; no `sorry`, no `native_decide` |
-| Axioms (`#print axioms` on all 499) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 57 need none |
+| `lake build` (every proof) | 501 theorems, all closed; no `sorry`, no `native_decide` |
+| Axioms (`#print axioms` on all 501) | Only Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); 57 need none |
 | Differential tests against the backend's C# | 40 of 40 pass; random inputs, 20,000 cases per property |
 | CI | `lake build` on every push here; the differential tests on every backend change |
 
@@ -73,7 +73,7 @@ admin must do something the page offers but shouldn't be done then.
 | 13d | Lifecycle: dunning queues its teardowns before its save, so a teardown that starts first finds the database not being deleted and refuses it. Not modelled (one step here). | Bad timing | Open |
 | 14 | Server move: the check accepted an encrypted database while the target's encryption was ready; it stopped being ready and the copy landed on the plain dataset (`encLost_before439`). | Bad timing | Fixed in #439 |
 | 15 | Server move, found against 3.73.5: a deletion completes while the run writes the route, then the route writes fail. The catch read the status loaded before the deletion, so the push was "Move half-finished", whose hand fix finishes the move: the copy stayed, booked and routed to, for a deleted database (`halfFinished_afterDeletion_before448`). 3.73.4 took the copy and the reservation away here (`deletedDuringRoute_cleared_before446`); 3.73.6 reads the status again and puts it back (`routeFails_deleted_putsBack`). | Bad timing | Fixed in 3.73.6 (#448) |
-| 16 | Prepay: a month draws on the prepaid balance and its remainder fails; a refund takes that month's bonus back; the month is billed again with the bonus anew; the next refund takes it back a second time (`bonusTakenOnce_breaks`). A test against the backend gave the same amounts. | A failed month billed again after a refund, then another prepayment refunded | Open |
+| 16 | Prepay: a month draws on the prepaid balance and its remainder fails; a refund takes that month's bonus back; the month is billed again with the bonus anew; the next refund took it back a second time (`bonusTakenOnce_breaks_beforeFix`). | A failed month billed again after a refund, then another prepayment refunded | Fixed in #592 |
 
 ## What is proven
 
@@ -193,8 +193,9 @@ adds it up from the invoices, and so does the model. For any number of each and 
 | `vatStatedOnce_invariant` | When the balance is used up or paid back, the months and refunds have deducted exactly the VAT the prepayments charged. |
 | `refund_closes` | A refund leaves nothing, so a second one is refused. |
 | `refundsWithinPaid_invariant` | All refunds, with what months still hold, never exceed what the customer prepaid. |
-| `bonusTakenOnce_invariant` | Refunds take each month's bonus back at most once, as long as no failed month from before a refund is billed again after it. |
-| `bonusTakenOnce_breaks` | The code allows that, and then takes the same bonus back twice: €4 for a month whose bonus is €2 (finding 16). Nine steps. |
+| `bonusTakenOnce` | Since #592, a refund takes back only bonus that months have and no refund took before, also when a failed month from before a refund was billed again. |
+| `refund_same` | The fix changes no other refund. |
+| `bonusTakenOnce_breaks_beforeFix` | Before #592: €98 paid back of €100, €4 kept for a month whose bonus is €2. With the fix the refund pays €100. |
 
 Every step runs under the customer lock, so it is one step here. Left out: the refusal to bill once
 the customer's VAT rate has changed, how Mollie pays a refund out over several payments, the reminder,
